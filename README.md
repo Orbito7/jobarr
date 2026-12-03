@@ -26,6 +26,25 @@ It will not do two things. It never invents experience or numbers. On its own it
 never submits an application. Only a plug-in that you install can do that (see
 "Plug-ins").
 
+## See it
+
+<p align="center">
+  <img alt="A Jobarr run report: fit rating, honest notes, questions to confirm, and resume and cover letter PDF links." src="docs/assets/screenshot-run-detail.png" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td width="64%">
+      <img alt="The Jobs page with the optional feed on: new postings with skill-match and red-flag badges." src="docs/assets/screenshot-jobs-feed.png" />
+    </td>
+    <td width="36%">
+      <img alt="Jobarr on a phone, with the mobile navigation bar visible." src="docs/assets/screenshot-mobile.png" />
+    </td>
+  </tr>
+</table>
+
+<sub>Screenshots use sample data from `scripts/seed_local_runs.py`.</sub>
+
 ## What you need
 
 - Docker with Compose v2 (check with `docker compose version`).
