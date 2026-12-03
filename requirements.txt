@@ -1,0 +1,4 @@
+# Jobarr runtime deps. The feed (jobwatch) lives in this repo, so one editable install covers it:
+#   pip install -e .
+flask>=3.0
+pyyaml>=6.0

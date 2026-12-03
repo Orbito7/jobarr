@@ -1,0 +1,5 @@
+db_path: jobs.db
+discord_webhook: ""        # leave empty; set the secret via the JOBARR_FEED_WEBHOOK env var (see .env / README)
+request_timeout: 20
+simplify_urls:
+  - https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json

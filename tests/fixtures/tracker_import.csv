@@ -1,0 +1,10 @@
+date,company,role,source,posting_id_or_url,status,notes
+2026-09-10,Acme,SWE Intern,jobwatch:greenhouse,http://x/1,applied,"fit 7/10, ""good"" match
+second line"
+2026-09-12,Initech,Data Co-op,Example Board,P-1001,prepared,fit 5/10
+2026-09-15,Initech,Data Co-op,Example Board,P-1001,interview,phone screen done
+2026-09-20,Globex,QA Co-op,hooli.net,,,no status yet
+2026-09-21,Hooli,Platform Intern,jobwatch:lever,https://jobs.lever.co/hooli/abc,rejected,
+2026-09-22,Umbrella,Cloud Co-op,Example Board,P-9999,OA,
+2026-09-23,Vandelay,Import Intern,Vandelay Careers,R000123,offer,
+2026-09-24,Wonka,Chocolate Intern,jobwatch:ashby,https://jobs.ashbyhq.com/wonka/1,maybe,odd status

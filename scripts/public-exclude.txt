@@ -1,0 +1,3 @@
+# Paths left out of the public-files check (scripts/check_public.py).
+# fnmatch against the whole path; a pattern ending in / covers everything under it.
+# A trailing "# comment" names the part or task that removes the entry.

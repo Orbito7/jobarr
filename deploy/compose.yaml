@@ -1,0 +1,163 @@
+# jobarr stack: jobarr (dashboard) + claude-code (headless apply worker, plus a
+# shell for manual tailoring runs) + feed (job-feed poller, off by default).
+#
+# Run it from a clone of the repo:
+#   docker compose -f deploy/compose.yaml --env-file .env up -d --build --remove-orphans
+# Plug-ins you add (extra job boards and sites) go in the folder JOBARR_PLUGINS_SRC names
+# (default data/adapters), mounted read-only at /adapters in all three services. An add-on
+# with its own compose file mounts its folder inside it; see docs/plugins.md.
+# scripts/setup.sh writes .env for you (see deploy/.env.example for every
+# variable). Add `--profile feed` to also run the feed poller.
+# Host paths, user id, port binding and timezone all come from .env. Relative
+# paths in it resolve against deploy/, so the defaults land in <repo>/data/.
+# See deploy/DEPLOY.md for the runbook.
+#
+# Secrets: set JOBARR_PASSWORD, JOBARR_SECRET (and, only if needed,
+# CLAUDE_CODE_OAUTH_TOKEN, JOBARR_FEED_WEBHOOK) in .env.
+# Every JOBARR_ name falls back to the old JOBHUB_ name (JOBWATCH_WEBHOOK for the
+# feed webhook), so an .env from before the rename keeps working.
+# Never write them into this file or any file in git.
+#
+# LAN/VPN only. Do not port-forward 5050 on the router, ever.
+
+name: jobarr
+
+services:
+  feed:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.jobwatch
+    image: jobarr-feed
+    # Opt-in: only started with `--profile feed`.
+    profiles: [feed]
+    restart: unless-stopped
+    # tini as PID 1 so the sh loop stops on SIGTERM without the 10 s wait.
+    init: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-UTC}
+      POLL_INTERVAL: ${POLL_INTERVAL:-1800}
+      JOBARR_FEED_WEBHOOK: ${JOBARR_FEED_WEBHOOK:-${JOBWATCH_WEBHOOK:-}}
+      JOBWATCH_WEBHOOK: ${JOBARR_FEED_WEBHOOK:-${JOBWATCH_WEBHOOK:-}}
+      # Empty falls through to the config.yml baked into the image. The feed reads it for
+      # the plug-in folder and the plug-ins' settings.
+      JOBARR_CONFIG: ${JOBARR_CONFIG:-${JOBHUB_CONFIG:-}}
+      JOBHUB_CONFIG: ${JOBARR_CONFIG:-${JOBHUB_CONFIG:-}}
+    volumes:
+      - ${JOBARR_DATA_DIR:-${JOBHUB_DATA_DIR:-../data/data}}:/data
+      - ${JOBARR_CONFIG_DIR:-${JOBHUB_CONFIG_DIR:-../data/config}}:/config
+      - ${JOBARR_LOGS_DIR:-${JOBHUB_LOGS_DIR:-../data/logs}}:/logs
+      # Third-party plug-ins. A plug-in add-on can mount its own folder inside this one.
+      - ${JOBARR_PLUGINS_SRC:-../data/adapters}:/adapters:ro
+    networks:
+      - jobarr
+  jobarr:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.jobhub
+    image: jobarr
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-UTC}
+      JOBARR_BIND: 0.0.0.0
+      JOBHUB_BIND: 0.0.0.0
+      JOBARR_PORT: "5050"
+      JOBHUB_PORT: "5050"
+      # Empty falls through to the config.yml baked into the image.
+      JOBARR_CONFIG: ${JOBARR_CONFIG:-${JOBHUB_CONFIG:-}}
+      JOBHUB_CONFIG: ${JOBARR_CONFIG:-${JOBHUB_CONFIG:-}}
+      JOBARR_LOG: /logs/jobhub.log
+      JOBHUB_LOG: /logs/jobhub.log
+      JOBARR_BACKUPS: /data/backups
+      JOBHUB_BACKUPS: /data/backups
+      # Login for /api. Without a password runs are disabled; without a fixed
+      # secret every restart logs everyone out. Rotating the secret also does.
+      JOBARR_PASSWORD: ${JOBARR_PASSWORD:-${JOBHUB_PASSWORD:-}}
+      JOBHUB_PASSWORD: ${JOBARR_PASSWORD:-${JOBHUB_PASSWORD:-}}
+      JOBARR_SECRET: ${JOBARR_SECRET:-${JOBHUB_SECRET:-}}
+      JOBHUB_SECRET: ${JOBARR_SECRET:-${JOBHUB_SECRET:-}}
+      # Bearer key a browser extension sends on /api/ext (adapters' routes); unset
+      # disables them.
+      JOBARR_EXTENSION_KEY: ${JOBARR_EXTENSION_KEY:-${JOBHUB_EXTENSION_KEY:-}}
+      JOBHUB_EXTENSION_KEY: ${JOBARR_EXTENSION_KEY:-${JOBHUB_EXTENSION_KEY:-}}
+    ports:
+      # Localhost only by default. Set JOBARR_PUBLISH (or the old JOBHUB_PUBLISH) in .env to widen it, e.g.
+      # a LAN or VPN address (for example WireGuard or Tailscale). Never expose beyond that.
+      - "${JOBARR_PUBLISH:-${JOBHUB_PUBLISH:-127.0.0.1:5050}}:5050"
+    volumes:
+      - ${JOBARR_DATA_DIR:-${JOBHUB_DATA_DIR:-../data/data}}:/data
+      - ${JOBARR_CONFIG_DIR:-${JOBHUB_CONFIG_DIR:-../data/config}}:/config:ro
+      # The workflow files come from the image; only its output folders are
+      # mounted, at the same container paths the worker sees.
+      - ${JOBARR_OUT_DIR:-${JOBHUB_OUT_DIR:-../data/workspace/out}}:/workflow/out
+      - ${JOBARR_JOBS_DIR:-${JOBHUB_JOBS_DIR:-../data/workspace/jobs}}:/workflow/jobs
+      - ${JOBARR_LOGS_DIR:-${JOBHUB_LOGS_DIR:-../data/logs}}:/logs
+      # Third-party plug-ins. A plug-in add-on can mount its own folder inside this one.
+      - ${JOBARR_PLUGINS_SRC:-../data/adapters}:/adapters:ro
+    networks:
+      - jobarr
+  claude-code:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.claude
+      args:
+        PUID: "${PUID:-1000}"
+        PGID: "${PGID:-1000}"
+    image: jobarr-claude
+    restart: unless-stopped
+    # The headless apply worker. It claims queued runs from the run database in /data and
+    # runs `claude -p` in /workflow. init: true makes tini PID 1 so it forwards
+    # SIGTERM to the worker and reaps orphaned grandchildren.
+    command: ["python3", "-m", "jobarr.worker"]
+    init: true
+    stop_grace_period: 30s
+    # Kept so `docker compose exec claude-code bash` gives a working shell.
+    tty: true
+    stdin_open: true
+    environment:
+      TZ: ${TZ:-UTC}
+      PYTHONPATH: /app/jobarr
+      # Empty falls through to the config.yml baked into the image.
+      JOBARR_CONFIG: ${JOBARR_CONFIG:-${JOBHUB_CONFIG:-}}
+      JOBHUB_CONFIG: ${JOBARR_CONFIG:-${JOBHUB_CONFIG:-}}
+      JOBARR_LOG: /logs/jobhub.log
+      JOBHUB_LOG: /logs/jobhub.log
+      JOBARR_BACKUPS: /data/backups
+      JOBHUB_BACKUPS: /data/backups
+      # The real binary. Interactive shells get the flock wrapper at
+      # /usr/local/sbin/claude instead, which pauses the worker.
+      JOBARR_CLAUDE_BIN: /usr/local/bin/claude
+      JOBHUB_CLAUDE_BIN: /usr/local/bin/claude
+      JOBARR_MANUAL_LOCK: /tmp/claude-manual.lock
+      JOBHUB_MANUAL_LOCK: /tmp/claude-manual.lock
+      # Optional private ping when a run for an adapter's job finishes (PDFs ready,
+      # needs you). Empty means off. Never the feed webhook.
+      JOBARR_PRIVATE_WEBHOOK: ${JOBARR_PRIVATE_WEBHOOK:-${JOBHUB_PRIVATE_WEBHOOK:-}}
+      JOBHUB_PRIVATE_WEBHOOK: ${JOBARR_PRIVATE_WEBHOOK:-${JOBHUB_PRIVATE_WEBHOOK:-}}
+      # Optional fallback. The worker normally uses the persisted login in
+      # /home/claude (same user and HOME as manual sessions). Set this in .env
+      # (from `claude setup-token`) only if that login fails headless.
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+    volumes:
+      # /workflow/out and /workflow/jobs are the SAME container paths jobarr
+      # uses, so the `cd /workflow` shown on the intake success screen works
+      # verbatim in here. The rest of /workflow is baked into the image.
+      - ${JOBARR_OUT_DIR:-${JOBHUB_OUT_DIR:-../data/workspace/out}}:/workflow/out
+      - ${JOBARR_JOBS_DIR:-${JOBHUB_JOBS_DIR:-../data/workspace/jobs}}:/workflow/jobs
+      - ${JOBARR_CLAUDE_HOME:-${JOBHUB_CLAUDE_HOME:-../data/claude-home}}:/home/claude
+      # Shared with jobarr at the same container paths: the run queue
+      # (jobarr.db, or jobhub.db on an older install, logs in /data/runs), tracker backups, the config and
+      # the action log.
+      - ${JOBARR_DATA_DIR:-${JOBHUB_DATA_DIR:-../data/data}}:/data
+      - ${JOBARR_CONFIG_DIR:-${JOBHUB_CONFIG_DIR:-../data/config}}:/config:ro
+      - ${JOBARR_LOGS_DIR:-${JOBHUB_LOGS_DIR:-../data/logs}}:/logs
+      # Deploy keys, read-only. Only this service mounts it; the agent's Read
+      # deny rules also cover /secrets, so a run cannot read it.
+      - ${JOBARR_SECRETS_DIR:-${JOBHUB_SECRETS_DIR:-../data/secrets}}:/secrets:ro
+      # Third-party plug-ins. A plug-in add-on can mount its own folder inside this one.
+      - ${JOBARR_PLUGINS_SRC:-../data/adapters}:/adapters:ro
+    networks:
+      - jobarr
+networks:
+  jobarr: {}

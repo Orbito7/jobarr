@@ -1,0 +1,15 @@
+# jobwatch poller image (the jobarr.feed package). Opt-in: compose runs it only
+# with `--profile feed`. Build context is the repo root.
+FROM python:3.12-slim
+
+COPY pyproject.toml config.yml /app/jobarr/
+COPY jobarr/ /app/jobarr/jobarr/
+COPY jobhub/ /app/jobarr/jobhub/
+COPY jobwatch/ /app/jobarr/jobwatch/
+RUN pip install --no-cache-dir -e /app/jobarr
+
+COPY deploy/poll-loop.sh /usr/local/bin/poll-loop.sh
+RUN chmod 0755 /usr/local/bin/poll-loop.sh
+
+ENV HOME=/tmp
+CMD ["poll-loop.sh"]

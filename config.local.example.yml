@@ -1,0 +1,58 @@
+# Config for local dev. Copy this file to config.local.yml and run with
+# JOBARR_CONFIG=config.local.yml. config.yml holds the container paths.
+
+# Jobarr configuration
+#
+# EVERYTHING is an explicit path here on purpose: Jobarr will later run in
+# Docker on a server where these live somewhere else. Nothing is hardcoded in
+# the Python. Edit these for your machine / deployment.
+
+feed:
+  # The SQLite DB the feed's poller writes. Jobarr reads it (read-only for the
+  # job listing) and does the additive `user_status` migration + writes here.
+  db_path: /path/to/jobarr/feed/jobs.db
+  # the feed's filters.yml: the "use filters.yml" toggle loads this and reuses
+  # jobarr.feed.filters, so the dashboard matches the CLI exactly.
+  filters_path: /path/to/jobarr/feed/config/filters.yml
+  # Needed only so the Tailor button can lazily fetch Workday job descriptions
+  # (`job_text` in jobarr.plugins.workday needs the tenant/wd/site dict).
+  companies_path: /path/to/jobarr/feed/config/companies.yml
+
+workflow:
+  # Root of the resume-tailoring workflow.
+  repo_path: /path/to/jobarr/workflow
+  # Where Intake / Tailor drop the JD text file. This is exactly what the
+  # tailoring run reads.
+  inbox_dir: /path/to/jobarr/workflow/jobs/inbox
+  # Prefix the automation prints/uses when cd'd into the repo, for display only.
+  repo_launch: "cd /path/to/jobarr/workflow && claude"
+
+# Tracker statuses come from code (jobarr/applications.py STATUSES).
+
+jobs_page:
+  # Default view per the spec: active, untouched+interested, last 30 days,
+  # filters.yml ON, newest first.
+  default_status: active            # active | closed | all
+  default_user_status: [untouched, interested]
+  default_within_days: 30           # 1 | 3 | 7 | 30 | 0 (all)
+  default_use_filters_yml: true
+  # Allowed user_status values (''=untouched).
+  user_status_values: ['', interested, applied, ignored]
+
+jobarr:
+  # SQLite run queue the web app writes and the worker claims from.
+  runs_db: /path/to/jobarr/data/jobarr.db
+  # Per-run logs/artifacts.
+  runs_dir: /path/to/jobarr/data/runs
+  run_timeout_minutes: 15
+  # Claude model for runs (default sonnet; '' uses the account's default).
+  run_model: sonnet
+
+# Adapters (optional): each folder in adapters_dir that is a Python package is one
+# adapter. `adapters` is this repo's folder, relative to where scripts/dev.sh runs; it
+# may be absent, which means no adapters. For the demo use examples/adapter-demo.
+# Settings are per adapter key.
+adapters_dir: adapters
+# adapters:
+#   demo:
+#     base_url: https://jobs.example.com

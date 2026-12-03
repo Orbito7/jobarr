@@ -1,0 +1,157 @@
+[
+  {
+    "date_updated": 1762875719,
+    "sponsorship": "Other",
+    "active": true,
+    "degrees": [
+      "Bachelor's"
+    ],
+    "url": "https://marvell.wd1.myworkdayjobs.com/en-US/marvellcareers2/job/Santa-Clara-CA/Computer-Science-Data-Science-Intern---Bachelor-s-Degree_2502352",
+    "company_name": "Marvell",
+    "title": "Computer Science/Data Science Intern - Bachelor's Degree",
+    "locations": [
+      "Santa Clara, CA"
+    ],
+    "terms": [
+      "Summer 2026"
+    ],
+    "category": "Data Science, AI & Machine Learning",
+    "source": "angie-hue",
+    "id": "0f6e6212-087f-40cf-afdb-cc7cb7fe0596",
+    "date_posted": 1762875719,
+    "company_url": "",
+    "is_visible": true
+  },
+  {
+    "date_updated": 1762960795,
+    "sponsorship": "Does Not Offer Sponsorship",
+    "active": true,
+    "degrees": [
+      "Bachelor's"
+    ],
+    "url": "https://marvell.wd1.myworkdayjobs.com/en-US/MarvellCareers/job/Santa-Clara-CA/Firmware-Engineer-Intern---Bachelor-s-Degree_2503452-1",
+    "company_name": "Marvell",
+    "title": "Firmware Engineer Intern - Bachelor's Degree",
+    "locations": [
+      "Santa Clara, CA"
+    ],
+    "terms": [
+      "Summer 2026"
+    ],
+    "category": "Hardware Engineering",
+    "source": "angie-hue",
+    "id": "2371d956-f37b-4de2-af10-47e306aa3230",
+    "date_posted": 1762960795,
+    "company_url": "",
+    "is_visible": true
+  },
+  {
+    "date_updated": 1762971728,
+    "sponsorship": "Does Not Offer Sponsorship",
+    "active": true,
+    "degrees": [
+      "Bachelor's"
+    ],
+    "url": "https://app.careerpuck.com/job-board/lyft/job/8218030002/",
+    "company_name": "Lyft",
+    "title": "Data Analyst Intern",
+    "locations": [
+      "New York, NY"
+    ],
+    "terms": [
+      "Summer 2026"
+    ],
+    "category": "Data Science, AI & Machine Learning",
+    "source": "unvibingcode",
+    "id": "9c51b9b0-e4da-4393-8990-143f4c42b142",
+    "date_posted": 1762971491,
+    "company_url": "",
+    "is_visible": true
+  },
+  {
+    "date_updated": 1763048472,
+    "sponsorship": "U.S. Citizenship is Required",
+    "active": true,
+    "degrees": [
+      "Bachelor's"
+    ],
+    "url": "https://jobs.baesystems.com/global/en/job/BAE1US118298BREXTERNAL/Software-Engineering-Intern-Internal-Tools-2026-hybrid",
+    "company_name": "BAE Systems",
+    "title": "Software Engineering Intern \u2013 Internal Tools 2026 (hybrid)",
+    "locations": [
+      "Cedar Rapids, IA"
+    ],
+    "terms": [
+      "Summer 2026"
+    ],
+    "category": "Software Engineering",
+    "source": "angie-hue",
+    "id": "55a10ae5-b7a1-4452-b639-83400bdc2afb",
+    "date_posted": 1763048472,
+    "company_url": "",
+    "is_visible": true
+  },
+  {
+    "source": "Simplify",
+    "category": "Software",
+    "company_name": "ByteDance",
+    "id": "ce80bcf6-6d8c-468a-9fec-fb8418fd27af",
+    "title": "3D Graphics Engineer",
+    "active": true,
+    "terms": [
+      "Summer 2026"
+    ],
+    "date_updated": 1763091532,
+    "date_posted": 1763091532,
+    "url": "https://jobs.bytedance.com/en/position/7564516412456306997/detail",
+    "locations": [
+      "San Jose, CA"
+    ],
+    "company_url": "https://simplify.jobs/c/ByteDance",
+    "is_visible": true,
+    "sponsorship": "Other",
+    "degrees": []
+  },
+  {
+    "source": "Simplify",
+    "category": "Hardware",
+    "company_name": "Wing",
+    "id": "dcef8f5d-e765-439b-a147-9cdf5ba9dab6",
+    "title": "Guidance \u2013 Control Software Engineering Intern - Navigation",
+    "active": false,
+    "terms": [
+      "Summer 2026"
+    ],
+    "date_updated": 1762619244,
+    "date_posted": 1762619244,
+    "url": "https://wing.com/careers/8236140002?gh_jid=8236140002",
+    "locations": [
+      "Palo Alto, CA"
+    ],
+    "company_url": "https://simplify.jobs/c/Wing",
+    "is_visible": true,
+    "sponsorship": "Other",
+    "degrees": []
+  },
+  {
+    "source": "Simplify",
+    "category": "Hardware",
+    "company_name": "Zoox",
+    "id": "5b4096fe-75d9-41a3-96a9-b3430977ecd1",
+    "title": "HIL & System Validation Intern - HIL Platform Software - Hardware Software Integration - Systems Integration",
+    "active": false,
+    "terms": [
+      "Summer 2026"
+    ],
+    "date_updated": 1762619035,
+    "date_posted": 1762619035,
+    "url": "https://jobs.lever.co/zoox/07ac26ee-0594-41d8-928e-7cf1e373e2dd/apply",
+    "locations": [
+      "San Mateo, CA"
+    ],
+    "company_url": "https://simplify.jobs/c/Zoox",
+    "is_visible": true,
+    "sponsorship": "Other",
+    "degrees": []
+  }
+]

@@ -1,0 +1,22 @@
+# Company registry: which employers the Jobarr feed polls. Add a row per company.
+# Each row needs `name` and `ats` (greenhouse, lever, ashby or workday).
+# Greenhouse, Lever and Ashby rows also need `slug`: the last part of the
+# company's public job-board URL (boards.greenhouse.io/<slug>, jobs.lever.co/<slug>,
+# jobs.ashbyhq.com/<slug>).
+
+companies:
+  # Greenhouse
+  - {slug: stripe, name: Stripe, ats: greenhouse}        # payments company on Greenhouse
+  - {slug: anthropic, name: Anthropic, ats: greenhouse}  # a second Greenhouse board
+  # Lever
+  - {slug: palantir, name: Palantir, ats: lever}         # software company on Lever
+  # Ashby
+  - {slug: ramp, name: Ramp, ats: ashby}                 # finance software company on Ashby
+  # Workday: needs tenant, wd and site (from the careers-page URL) instead of a slug.
+  # search_text is optional; it narrows big boards on the server (filters.yml still applies).
+  - {name: NVIDIA, ats: workday, tenant: nvidia, wd: wd5, site: NVIDIAExternalCareerSite, search_text: intern}  # chip company on Workday
+
+# Standalone feeds with no per-company slug, polled alongside the companies.
+# Uncomment to also read the Simplify internship listings.
+# feeds:
+#   - simplify

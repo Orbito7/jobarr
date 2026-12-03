@@ -1,0 +1,92 @@
+# Persistent Claude Code container for tailoring runs. Its main process is the
+# Jobarr headless apply worker (compose sets the command); `docker compose exec claude-code bash`
+# gives an interactive shell for manual `claude` sessions.
+# /home/claude is a bind mount (JOBHUB_CLAUDE_HOME on the host) so login,
+# ~/.claude*, ~/.gitconfig and ~/.ssh survive restarts and rebuilds.
+# Build context is the repo root; this file lives at deploy/Dockerfile.claude.
+FROM node:22-slim
+
+# Must match the owner of the host data folder (compose passes PUID/PGID from
+# .env; find yours with `id`).
+ARG PUID=1000
+ARG PGID=1000
+
+# git for workflow operations, python3 for tailoring scripts, curl to fetch
+# tectonic, fontconfig for font handling. python3-yaml is the worker's only
+# third-party import; poppler-utils gives pdfinfo/pdftotext for page checks;
+# util-linux provides flock for the manual-session wrapper (Essential in
+# Debian, listed so the dependency is explicit).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        git python3 ca-certificates openssh-client less procps nano \
+        curl fontconfig \
+        python3-yaml poppler-utils util-linux \
+ && rm -rf /var/lib/apt/lists/*
+
+# tectonic compiles the tailored resume/cover LaTeX to PDF (the /apply-auto
+# workflow's final step). It is NOT in Debian bookworm's repos, so download a
+# pinned static release binary (amd64 or arm64, musl, chosen by TARGETARCH)
+# straight from the official GitHub release and extract just the binary — no
+# remote script execution. The master
+# resume is plain pdfLaTeX (lmodern, no system fonts); everything it needs lives
+# in tectonic's bundle, pulled into $HOME/.cache on first compile (persisted via
+# the claude-home mount).
+ARG TECTONIC_VERSION=0.15.0
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+      amd64) TECTONIC_TARGET=x86_64-unknown-linux-musl ;; \
+      arm64) TECTONIC_TARGET=aarch64-unknown-linux-musl ;; \
+      *) echo "unsupported architecture '${TARGETARCH}': tectonic is fetched for amd64 and arm64 only" >&2; exit 1 ;; \
+    esac \
+ && curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/tectonic.tar.gz \
+      "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40${TECTONIC_VERSION}/tectonic-${TECTONIC_VERSION}-${TECTONIC_TARGET}.tar.gz" \
+ && tar -xzf /tmp/tectonic.tar.gz -C /usr/local/bin tectonic \
+ && rm /tmp/tectonic.tar.gz \
+ && tectonic --version
+
+# Pinned on purpose. The worker depends on this CLI's flags (worker.build_command)
+# and on the wording of its usage-limit message (jobarr/usage_limit.py), so a
+# rebuild must never pick up a new version by accident. To bump it, follow
+# "Bumping the Claude CLI" in deploy/DEPLOY.md.
+ARG CLAUDE_CODE_VERSION=2.1.322
+RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
+ && claude --version
+
+# The real binary stays at /usr/local/bin/claude; the worker calls that path
+# directly (JOBHUB_CLAUDE_BIN), so it never takes the manual-session lock.
+# Interactive shells find the wrapper first: /usr/local/sbin precedes
+# /usr/local/bin on PATH (set explicitly below). The wrapper holds a shared
+# flock for the whole session, which pauses the worker until claude exits.
+COPY deploy/claude-wrapper.sh /usr/local/sbin/claude
+RUN chmod 0755 /usr/local/sbin/claude
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# The headless apply worker: only the Python package is needed (stdlib +
+# yaml). Run with PYTHONPATH=/app/jobarr and `python3 -m jobarr.worker`. This image has no
+# pip, so nothing is installed: the packages are copied. The old names jobhub and jobwatch
+# come along, because an add-on imports jobarr.plugin_api.
+COPY jobarr /app/jobarr/jobarr
+COPY jobhub /app/jobarr/jobhub
+COPY jobwatch /app/jobarr/jobwatch
+COPY config.yml /app/jobarr/config.yml
+
+# node:22-slim ships a 'node' user at uid 1000; remove it so any PUID works,
+# then create 'claude' matching the owner of the host data folder. -o allows
+# PUID=0, which rootless Docker needs (see deploy/QUICKSTART.md).
+# The group is reused when the gid is taken: macOS users have gid 20, which
+# Debian already gives to 'dialout', so creating a new group would fail.
+RUN (userdel -r node || true) && (groupdel node || true) \
+ && (getent group ${PGID} >/dev/null || groupadd -g ${PGID} claude) \
+ && useradd -o -m -u ${PUID} -g ${PGID} -s /bin/bash claude
+
+# The workflow files are copied before USER claude, so they are root-owned and
+# the run user cannot change them. out/ and jobs/ are bind-mounted over this.
+COPY workflow/ /workflow/
+RUN mkdir -p /workflow/out /workflow/jobs/inbox
+
+ENV HOME=/home/claude
+USER claude
+WORKDIR /workflow
+
+# Image default; compose overrides it with the worker command.
+CMD ["sleep", "infinity"]

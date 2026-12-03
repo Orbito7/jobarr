@@ -1,0 +1,6 @@
+# One word or phrase per line, matched case-insensitively and as a whole word.
+# A trailing * drops the right-hand word boundary (word* hits wordy), a leading * drops the
+# left-hand one (*word hits myword), *word* matches anywhere; the star is not part of the match.
+# Personal words (home paths, server address, user names) live in the personal list,
+# a private word list outside the repo and a second one (see scripts/check_public.py for the
+# paths and the environment variables that point at them), so this public file does not name them.

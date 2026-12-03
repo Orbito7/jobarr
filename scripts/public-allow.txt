@@ -1,0 +1,3 @@
+# Lines allowed to match a word, one per line, as:  path::the exact line text
+# (the line is compared after stripping leading and trailing spaces).
+# Blank lines and lines starting with # are ignored. Keep this empty if you can.

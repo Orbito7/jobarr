@@ -1,0 +1,24 @@
+# Job filters: edit any time, nothing here deletes data. An empty file shows every job.
+# Every key is optional. Matching ignores case; each pattern is tried as a regex first,
+# then as a plain substring if the regex will not compile. A list key also accepts a
+# single plain value. A misspelled key or a wrong kind of value is an error: the Jobarr feed
+# stops before polling, because no filter at all would match every job.
+
+# Keep a job only if its title matches one of these.
+include_title:
+  - intern
+  - new grad
+# Drop a job if its title matches one of these.
+exclude_title:
+  - unpaid
+# Keep a job only if its location matches one of these (for example: remote, a city or a country).
+include_location: []
+# Drop a job if its location matches one of these.
+exclude_location: []
+# Keep only these companies (matched against the slug or the name).
+include_company: []
+# Drop these companies.
+exclude_company: []
+
+posted_within_days: 0   # 0 = no limit; otherwise hide jobs first seen more than N days ago
+status: active          # 'active' | 'closed' | 'all'

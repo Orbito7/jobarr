@@ -1,0 +1,176 @@
+% MASTER RESUME BANK. It may run past one page and is never sent as-is.
+% Every tailored resume picks the most relevant parts of it and trims to one page
+% (see prompts/tailor.md).
+\documentclass[letterpaper,10pt]{article}
+
+\usepackage{latexsym}
+\usepackage[empty]{fullpage}
+\usepackage{titlesec}
+\usepackage[usenames,dvipsnames]{color}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\usepackage[english]{babel}
+\usepackage{tabularx}
+\usepackage{iftex}
+\ifPDFTeX
+  \input{glyphtounicode}
+\fi
+\usepackage{graphicx}
+
+
+\usepackage{lmodern}
+
+\pagestyle{fancy}
+\fancyhf{}
+% jobhub:footer:begin
+\fancyfoot[L]{\raisebox{2pt}{\includegraphics[height=0.9cm]{footer.png}}}
+% jobhub:footer:end
+
+
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\addtolength{\oddsidemargin}{-0.5in}
+\addtolength{\evensidemargin}{-0.5in}
+\addtolength{\textwidth}{1in}
+\addtolength{\topmargin}{-.5in}
+\addtolength{\textheight}{1.0in}
+
+\urlstyle{same}
+\raggedbottom
+\raggedright
+\setlength{\tabcolsep}{0in}
+
+\titleformat{\section}{\large\bfseries\scshape\raggedright}{}{0em}{}[\titlerule]
+\titlespacing{\section}{0pt}{6pt}{4pt}
+
+\setlist[itemize]{leftmargin=0.15in, noitemsep, topsep=2pt}
+
+\ifPDFTeX
+  \pdfgentounicode=1
+\fi
+
+\newcommand{\resumeSubheading}[4]{
+\vspace{-1pt}\item
+  \begin{tabular*}{0.97\textwidth}[t]{l@{\extracolsep{\fill}}r}
+    \textbf{#1} & #2 \\
+    \textit{#3} & \textit{#4} \\
+  \end{tabular*}\vspace{-6pt}
+}
+
+\newcommand{\resumeSubHeadingList}{\begin{itemize}[label={}]}
+\newcommand{\resumeSubHeadingListEnd}{\end{itemize}}
+
+\begin{document}
+%==================== HEADER ====================
+
+% jobhub:header:begin
+\begin{center}
+  {\LARGE \textbf{Morgan Reyes}} \\
+  \small \href{https://example.com/morgan}{example.com/morgan} $|$ 555-010-0142 $|$
+  \href{mailto:morgan.reyes@example.com}{morgan.reyes@example.com}
+\end{center}
+% jobhub:header:end
+
+%==================== EDUCATION ====================
+
+\section{Education}
+\resumeSubHeadingList
+\resumeSubheading
+{Example State University}{Fairhaven, EX}
+{Bachelor of Science in Civil Engineering}{May 2030}
+
+\vspace{2pt}
+\begin{itemize}
+% --- Senior design (lead bullet)
+\item Sized the beams and footings for a timber footbridge with a team of four, and presented the drawings to a county review panel.
+
+% --- Coursework
+\item Coursework: Structural Analysis, Soil Mechanics, Hydraulics, Transportation Engineering, Surveying.
+\end{itemize}
+\resumeSubHeadingListEnd
+
+%==================== ENGINEERING EXPERIENCE ====================
+
+\section{Engineering Experience}
+\resumeSubHeadingList
+
+\resumeSubheading
+{Ridgeline Civil Consultants}{Fairhaven, EX}
+{Engineering Intern}{May 2029 -- Aug 2029}
+
+\vspace{2pt}
+\begin{itemize}
+% --- Site work (soils and concrete)
+\item Logged soil boring samples on three building sites and filed the field reports the same day.
+\item Checked concrete deliveries against the mix design and recorded the slump test results.
+
+% --- Design support (drawings and calculations)
+\item Drafted grading and drainage sheets in AutoCAD Civil 3D for a residential subdivision.
+\item Sized culverts in a spreadsheet and had each calculation checked by the project engineer.
+
+% --- Estimating
+\item Took off pipe and paving quantities for two bid packages.
+\end{itemize}
+
+\resumeSubheading
+{Fairhaven County Roads Department}{Fairhaven, EX}
+{Survey Assistant}{Jun 2028 -- Aug 2028}
+
+\vspace{2pt}
+\begin{itemize}
+% --- Field survey
+\item Ran the total station and GPS rover on a four-person crew surveying rural road widenings.
+
+% --- Records
+\item Entered crew notes into the county road condition log and flagged culverts due for repair.
+\end{itemize}
+
+\resumeSubHeadingListEnd
+
+%==================== COURSE PROJECTS ====================
+
+\section{Course Projects}
+\resumeSubHeadingList
+
+\resumeSubheading
+{Campus Stormwater Study}{\textit{Jan 2030 -- Apr 2030}}
+{Python, pandas, QGIS}{}
+
+\vspace{2pt}
+\begin{itemize}
+% --- Mapping
+\item Mapped the campus drainage areas in QGIS and joined them to ten years of rain gauge records.
+
+% --- Analysis
+\item Estimated peak runoff for each area with the rational method in Python and pandas.
+\item Compared the peaks with the recorded pipe capacities and listed the three pipes most likely to surcharge.
+\end{itemize}
+
+\resumeSubheading
+{Recycled Aggregate Concrete Trial}{\textit{Sep 2029 -- Dec 2029}}
+{Concrete lab, Excel}{}
+
+\vspace{2pt}
+\begin{itemize}
+% --- Lab work
+\item Cast and cured test cylinders with none, a quarter and half of the coarse aggregate recycled.
+
+% --- Results
+\item Broke the cylinders at 7 and 28 days and charted strength against recycled share in Excel.
+\end{itemize}
+
+\resumeSubHeadingListEnd
+
+%==================== SKILLS ====================
+
+\section{Skills}
+\begin{itemize}
+  \item \textbf{Design Software:} AutoCAD Civil 3D, QGIS
+  \item \textbf{Field and Lab:} total station, GPS rover, soil logging, slump and cylinder tests
+  \item \textbf{Analysis:} Python (pandas), Excel, MATLAB
+  \item \textbf{Certificates:} First Aid and CPR
+\end{itemize}
+
+\end{document}

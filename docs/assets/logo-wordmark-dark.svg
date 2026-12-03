@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 316 96" fill="none">
+  <defs>
+    <linearGradient id="wdBg" x1="8" y1="4" x2="88" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#15241f"/>
+      <stop offset="100%" stop-color="#0b1210"/>
+    </linearGradient>
+    <linearGradient id="wdHook" x1="27" y1="55.5" x2="54" y2="75" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4cc38a"/>
+      <stop offset="65%" stop-color="#2c9d6b"/>
+      <stop offset="100%" stop-color="#1b6e49"/>
+    </linearGradient>
+    <linearGradient id="wdStem" x1="62" y1="31.5" x2="57" y2="76.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#268c5e"/>
+      <stop offset="22%" stop-color="#3eb87f"/>
+      <stop offset="78%" stop-color="#58cf97"/>
+      <stop offset="100%" stop-color="#8fddb2"/>
+    </linearGradient>
+    <linearGradient id="wdTop" x1="28.5" y1="19.5" x2="69" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5f1e8"/>
+      <stop offset="100%" stop-color="#ded8ca"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(8, 8) scale(0.625)">
+    <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#wdBg)" stroke="#233d33" stroke-width="2.5"/>
+    <path d="M 36 74 L 54 74 A 10 10 0 0 0 74 74 L 74 96 A 28 28 0 0 1 64 102 A 28 28 0 0 1 36 74 Z" fill="url(#wdHook)"/>
+    <path d="M 74 42 L 92 42 L 92 74 A 28 28 0 0 1 64 102 C 72 98 74 88 74 74 Z" fill="url(#wdStem)"/>
+    <path d="M 74 44 L 92 44 L 92 52 C 88 47 82 45 74 46 Z" fill="#0d2b1f" fill-opacity="0.38"/>
+    <path d="M 37 26 L 81 26 L 92 42 L 92 49 C 89 45 85 44 79 44 L 48 44 Z" fill="url(#wdTop)"/>
+  </g>
+  <text x="106" y="66" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" font-size="56" font-weight="700" letter-spacing="-1.8">
+    <tspan fill="#f5f1e8">Job</tspan><tspan fill="#4cc38a">arr</tspan>
+  </text>
+</svg>

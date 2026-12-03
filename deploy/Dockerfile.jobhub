@@ -1,0 +1,46 @@
+# Jobarr dashboard image — multi-stage:
+#   1. node builds the React/Vite SPA into frontend/dist
+#   2. python installs jobarr (editable) and serves the built bundle
+# Build context is the repo root; this file lives at deploy/Dockerfile.jobhub.
+# No Vite dev server in production — Flask serves the static bundle itself.
+
+FROM node:22-slim AS frontend
+WORKDIR /build
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM python:3.12-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tzdata \
+ && rm -rf /var/lib/apt/lists/*
+
+# One project holds the app and the feed (jobarr and jobarr.feed), plus the old
+# names jobhub and jobwatch as alias packages. All of it is copied into the image and
+# installed with -e. The project lives at /app/jobarr (package at /app/jobarr/jobarr),
+# which is where config.py looks for the default config.yml.
+COPY pyproject.toml requirements.txt config.yml /app/jobarr/
+COPY jobarr/ /app/jobarr/jobarr/
+COPY jobhub/ /app/jobarr/jobhub/
+COPY jobwatch/ /app/jobarr/jobwatch/
+RUN pip install --no-cache-dir -e /app/jobarr
+
+COPY --from=frontend /build/dist /app/jobarr/frontend/dist
+
+# The workflow files (prompts, scripts, master resume). Only out/ and jobs/ are
+# bind-mounted over this at run time.
+COPY workflow/ /workflow/
+
+# Defaults for the server; compose sets the same values explicitly.
+# JOBHUB_CONFIG is left unset so the baked /app/jobarr/config.yml is the default.
+ENV HOME=/tmp \
+    JOBHUB_BIND=0.0.0.0 \
+    JOBHUB_PORT=5050 \
+    JOBHUB_DIST=/app/jobarr/frontend/dist \
+    JOBARR_DIST=/app/jobarr/frontend/dist \
+    JOBHUB_LOG=/logs/jobhub.log \
+    JOBHUB_BACKUPS=/data/backups
+
+EXPOSE 5050
+CMD ["python", "-m", "jobarr"]

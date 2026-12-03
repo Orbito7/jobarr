@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jobarr"
+version = "0.1.0"
+description = "Local dashboard bridging the job feed (ATS poller) and resume tailoring"
+requires-python = ">=3.9"
+dependencies = [
+    "flask>=3.0",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+jobarr = "jobarr.cli:main"
+jobarr-feed = "jobarr.feed.__main__:main"
+jobwatch = "jobarr.feed.__main__:main"
+
+# jobhub and jobwatch are alias packages: the old import names and `python -m`
+# commands keep working. Tests, config and fixtures stay out of the wheel.
+[tool.setuptools]
+packages = [
+    "jobarr", "jobarr.feed", "jobarr.plugins", "jobarr.plugins.greenhouse",
+    "jobarr.plugins.lever", "jobarr.plugins.ashby", "jobarr.plugins.workday",
+    "jobarr.plugins.simplify", "jobhub", "jobwatch",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

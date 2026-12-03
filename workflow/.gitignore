@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# The master resume lives in Jobarr's database now (Profile › Resume); runs get
+# <out folder>/master.tex. A local copy here is never read.
+/resume/*
+!/resume/template.tex
+
+# Per-application files: they live on disk (and on the server), not in git
+out/*
+jobs/inbox/*
+!jobs/inbox/.gitkeep
+
+# Python
+__pycache__/

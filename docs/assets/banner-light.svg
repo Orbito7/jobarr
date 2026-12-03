@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" fill="none">
+  <defs>
+    <linearGradient id="blBg" x1="0" y1="0" x2="1200" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#faf8f3"/>
+      <stop offset="100%" stop-color="#f3efe7"/>
+    </linearGradient>
+    <linearGradient id="blJHook" x1="36" y1="74" x2="72" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3eb87f"/>
+      <stop offset="65%" stop-color="#248c5e"/>
+      <stop offset="100%" stop-color="#176140"/>
+    </linearGradient>
+    <linearGradient id="blJStem" x1="83" y1="42" x2="76" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1f7a51"/>
+      <stop offset="25%" stop-color="#2ea36e"/>
+      <stop offset="80%" stop-color="#4cc38a"/>
+      <stop offset="100%" stop-color="#76d4a4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Warm cream stationery canvas -->
+  <rect x="0.75" y="0.75" width="1198.5" height="358.5" rx="8" fill="url(#blBg)" stroke="#ded8ca" stroke-width="1.5"/>
+
+  <!-- LEFT: Sculpted J + Editorial Brand Copy -->
+  <g transform="translate(60, 56)">
+    <g transform="scale(0.68)">
+      <rect x="4" y="4" width="120" height="120" rx="28" fill="#ffffff" stroke="#d8d2c5" stroke-width="2.2"/>
+      <path d="M 36 74 L 54 74 A 10 10 0 0 0 74 74 L 74 96 A 28 28 0 0 1 64 102 A 28 28 0 0 1 36 74 Z" fill="url(#blJHook)"/>
+      <path d="M 74 42 L 92 42 L 92 74 A 28 28 0 0 1 64 102 C 72 98 74 88 74 74 Z" fill="url(#blJStem)"/>
+      <path d="M 74 44 L 92 44 L 92 52 C 88 47 82 45 74 46 Z" fill="#0b241a" fill-opacity="0.28"/>
+      <path d="M 37 26 L 81 26 L 92 42 L 92 49 C 89 45 85 44 79 44 L 48 44 Z" fill="#18231f"/>
+    </g>
+
+    <text x="108" y="64" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" font-size="60" font-weight="700" letter-spacing="-2">
+      <tspan fill="#18211d">Job</tspan><tspan fill="#268f60">arr</tspan>
+    </text>
+
+    <text x="4" y="132" font-family="Georgia, 'DejaVu Serif', serif" font-size="22" fill="#232926">
+      Apply to jobs faster, without making things up.
+    </text>
+
+    <line x1="4" y1="152" x2="96" y2="152" stroke="#b98643" stroke-width="2"/>
+
+    <text x="4" y="182" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" font-size="15.5" fill="#5c5b55">
+      Self-hosted Docker pipeline that tailors one-page PDFs from your
+    </text>
+    <text x="4" y="205" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" font-size="15.5" fill="#5c5b55">
+      own resume bank using a guarded AI agent.
+    </text>
+
+    <!-- Tactile command bar -->
+    <g transform="translate(4, 228)">
+      <rect x="0" y="0" width="352" height="36" rx="5" fill="#1b1f1d" stroke="#2d3430" stroke-width="1.2"/>
+      <text x="14" y="22.5" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="13" fill="#4cc38a">$</text>
+      <text x="30" y="22.5" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" fill="#ebe7de">docker compose up -d</text>
+      <text x="338" y="22.5" text-anchor="end" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#8b948e">:5050</text>
+    </g>
+  </g>
+
+  <!-- RIGHT: Tactile Run Report + Crisp White Paper Sheet -->
+  <g transform="translate(658, 36)">
+    <!-- Back card: Run Report (dark UI preview pops warmly on cream!) -->
+    <rect x="0" y="28" width="326" height="248" rx="8" fill="#181b1a" stroke="#2d322f" stroke-width="1.3"/>
+    <rect x="0" y="28" width="326" height="34" rx="8" fill="#202422"/>
+    <rect x="0" y="50" width="326" height="12" fill="#202422"/>
+    <line x1="0" y1="62" x2="326" y2="62" stroke="#2c312e" stroke-width="1"/>
+    <text x="16" y="49" font-family="ui-monospace, 'DejaVu Sans Mono', monospace" font-size="11" fill="#a2a096">RUN #42  ·  PREPARE COMPLETE</text>
+
+    <text x="16" y="88" font-family="ui-sans-serif, 'DejaVu Sans', sans-serif" font-size="14" font-weight="700" fill="#f5f1e8">Backend Engineer</text>
+    <text x="16" y="106" font-family="ui-sans-serif, 'DejaVu Sans', sans-serif" font-size="11.5" fill="#929088">Tailored from your resume bank</text>
+
+    <rect x="16" y="122" width="234" height="68" rx="5" fill="#111915" stroke="#244234" stroke-width="1"/>
+    <text x="28" y="142" font-family="ui-monospace, 'DejaVu Sans Mono', monospace" font-size="10.5" font-weight="700" fill="#4cc38a">FIT: STRONG  ·  CHECKS PASSED</text>
+    <text x="28" y="161" font-family="ui-sans-serif, 'DejaVu Sans', sans-serif" font-size="11.5" fill="#cad4ce">Reordered Go &amp; Postgres work.</text>
+    <text x="28" y="178" font-family="ui-sans-serif, 'DejaVu Sans', sans-serif" font-size="11.5" fill="#9aa69f">1 note: Kubernetes not in bank.</text>
+
+    <rect x="16" y="204" width="112" height="30" rx="4" fill="#212523" stroke="#333834" stroke-width="1"/>
+    <text x="28" y="223" font-family="ui-monospace, 'DejaVu Sans Mono', monospace" font-size="11" fill="#ebe7de">resume.pdf</text>
+
+    <rect x="136" y="204" width="114" height="30" rx="4" fill="#212523" stroke="#333834" stroke-width="1"/>
+    <text x="148" y="223" font-family="ui-monospace, 'DejaVu Sans Mono', monospace" font-size="11" fill="#ebe7de">letter.pdf</text>
+
+    <text x="16" y="258" font-family="ui-monospace, 'DejaVu Sans Mono', monospace" font-size="10.5" fill="#88867e">You review &amp; apply yourself</text>
+
+    <!-- Front tilted crisp white sheet -->
+    <g transform="translate(274, 14) rotate(2.4)">
+      <rect x="6" y="10" width="198" height="258" rx="4" fill="#181816" fill-opacity="0.16"/>
+      <rect x="0" y="0" width="198" height="258" rx="3" fill="#ffffff" stroke="#d4cec1" stroke-width="1.2"/>
+      <rect x="18" y="0" width="38" height="5" fill="#2ea36e"/>
+
+      <rect x="18" y="20" width="84" height="9" rx="2" fill="#1c211e"/>
+      <rect x="18" y="34" width="128" height="4" rx="1.5" fill="#9d9990"/>
+      <line x1="18" y1="48" x2="180" y2="48" stroke="#e4ded2" stroke-width="1"/>
+
+      <rect x="18" y="58" width="54" height="4.5" rx="1.5" fill="#268f60"/>
+      <rect x="18" y="70" width="156" height="4" rx="1.5" fill="#464a46"/>
+      <rect x="18" y="79" width="142" height="3.5" rx="1.5" fill="#8f8c83"/>
+      <rect x="18" y="87" width="150" height="3.5" rx="1.5" fill="#8f8c83"/>
+      <rect x="18" y="95" width="120" height="3.5" rx="1.5" fill="#8f8c83"/>
+
+      <rect x="18" y="114" width="64" height="4.5" rx="1.5" fill="#268f60"/>
+      <rect x="18" y="126" width="148" height="4" rx="1.5" fill="#464a46"/>
+      <rect x="18" y="135" width="160" height="3.5" rx="1.5" fill="#8f8c83"/>
+      <rect x="18" y="143" width="136" height="3.5" rx="1.5" fill="#8f8c83"/>
+      <rect x="18" y="151" width="146" height="3.5" rx="1.5" fill="#8f8c83"/>
+
+      <rect x="18" y="170" width="48" height="4.5" rx="1.5" fill="#268f60"/>
+      <rect x="18" y="182" width="154" height="3.5" rx="1.5" fill="#8f8c83"/>
+      <rect x="18" y="190" width="126" height="3.5" rx="1.5" fill="#8f8c83"/>
+
+      <g transform="translate(106, 216) rotate(-4)">
+        <rect x="0" y="0" width="76" height="24" rx="3" fill="#e6f4ec" stroke="#268f60" stroke-width="1.3"/>
+        <text x="38" y="15.5" text-anchor="middle" font-family="ui-monospace, 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#1a6e47">1 PAGE OK</text>
+      </g>
+    </g>
+  </g>
+</svg>

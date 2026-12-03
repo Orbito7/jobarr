@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="badgeBg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#15241f"/>
+      <stop offset="100%" stop-color="#0b1210"/>
+    </linearGradient>
+    <linearGradient id="hookGrad" x1="36" y1="74" x2="72" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4cc38a"/>
+      <stop offset="65%" stop-color="#2c9d6b"/>
+      <stop offset="100%" stop-color="#1b6e49"/>
+    </linearGradient>
+    <linearGradient id="stemGrad" x1="83" y1="42" x2="76" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#268c5e"/>
+      <stop offset="22%" stop-color="#3eb87f"/>
+      <stop offset="78%" stop-color="#58cf97"/>
+      <stop offset="100%" stop-color="#8fddb2"/>
+    </linearGradient>
+    <linearGradient id="topFold" x1="38" y1="26" x2="92" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5f1e8"/>
+      <stop offset="100%" stop-color="#ded8ca"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#badgeBg)" stroke="#233d33" stroke-width="2.5"/>
+  <path d="M 36 74 L 54 74 A 10 10 0 0 0 74 74 L 74 96 A 28 28 0 0 1 64 102 A 28 28 0 0 1 36 74 Z" fill="url(#hookGrad)"/>
+  <path d="M 74 42 L 92 42 L 92 74 A 28 28 0 0 1 64 102 C 72 98 74 88 74 74 Z" fill="url(#stemGrad)"/>
+  <path d="M 74 44 L 92 44 L 92 52 C 88 47 82 45 74 46 Z" fill="#0d2b1f" fill-opacity="0.38"/>
+  <path d="M 37 26 L 81 26 L 92 42 L 92 49 C 89 45 85 44 79 44 L 48 44 Z" fill="url(#topFold)"/>
+</svg>

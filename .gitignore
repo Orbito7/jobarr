@@ -1,0 +1,40 @@
+# Virtualenv
+.venv/
+venv/
+
+# Runtime artifacts
+jobhub.log
+backups/*.csv
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend (React/Vite SPA)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Editor / OS
+/.claude/
+.DS_Store
+
+# Local config
+config.local.yml
+
+
+# jobwatch runtime artifacts
+feed/*.db*
+*.egg-info/
+/data/
+
+# Stack secrets written by scripts/setup.sh
+.env
+.env.*
+!.env.example
+
+# Add-ons are cloned here and are never part of this repo.
+adapters/

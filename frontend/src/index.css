@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+/* ------------------------------------------------------------------ theme
+   Dark, dense, Linear/Raycast-adjacent. One desaturated interactive accent
+   (cool blue); semantic green (skill-match) and red (red-flag) kept distinct
+   from it. Tinted off-black, never pure #000. Numbers use a mono stack with
+   tabular figures. Fonts are the system stack on purpose: no external network
+   calls, no font dependency. */
+@theme {
+  --color-app: #0b0c0e;
+  --color-surface: #101216;
+  --color-elevated: #16181d;
+  --color-raised: #1b1e24;
+  --color-line: #23262d;
+  --color-line-soft: #191c22;
+
+  --color-ink: #e9e9ec;
+  --color-muted: #9096a2;
+  --color-faint: #828894; /* ≥4.5:1 on every surface, still a step below muted */
+
+  --color-accent: #4b90d6;
+  --color-accent-ink: #a9cdf0;
+  --color-accent-soft: #14283c;
+
+  --color-good: #58b083;
+  --color-good-ink: #8fddb2;
+  --color-good-soft: #10281d;
+
+  --color-flag: #db6f6a;
+  --color-flag-ink: #f0a19d;
+  --color-flag-soft: #2f1c1b;
+
+  --color-warn: #d3a259;
+  --color-warn-ink: #eccb95;
+  --color-warn-soft: #2c2213;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo,
+    Consolas, monospace;
+}
+
+/* Height of the phone bottom tab bar; fixed bars sit above it. */
+:root {
+  --bottom-nav: calc(60px + env(safe-area-inset-bottom));
+  /* Page action bars sit this far up: clear of the raised Paste button. */
+  --bottom-bar: calc(var(--bottom-nav) + 12px);
+}
+@media (min-width: 768px) {
+  :root {
+    --bottom-nav: 0px;
+    --bottom-bar: 0px;
+  }
+}
+
+@layer base {
+  * {
+    border-color: var(--color-line);
+  }
+  html {
+    color-scheme: dark;
+    scrollbar-color: var(--color-line) transparent;
+  }
+  body {
+    margin: 0;
+    background: var(--color-app);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  /* Ambient depth without texture files: a single faint top-glow. Fixed +
+     non-repainting so it never costs scroll performance. */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background: radial-gradient(
+      120% 60% at 50% -10%,
+      rgba(75, 144, 214, 0.06),
+      transparent 60%
+    );
+  }
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+  /* Ignored jobs recede by colour, not opacity, so their text stays legible
+     (opacity took muted text to ~2.2:1). Buttons keep their own colours. */
+  .row-ignored :is(a, span):not(button *) {
+    color: var(--color-faint);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--color-accent) 35%, transparent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+    border-radius: 4px;
+  }
+  /* Slim scrollbars to match the dense aesthetic. */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-line);
+    border: 3px solid var(--color-app);
+    border-radius: 8px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--color-raised);
+  }
+}
