@@ -180,7 +180,9 @@ one-time steps for moving to the new service and image names.
 
 ## Support
 
-If Jobarr saved you time or helped you land an offer, you can [support it on Ko-fi](https://ko-fi.com/orbito7).
+If Jobarr saved you time or helped you land an offer, you can support it on Ko-fi:
+
+[![Support on Ko-fi](https://img.shields.io/badge/Support_on_Ko--fi-FF5E5B?style=flat&logo=ko-fi&logoColor=white)](https://ko-fi.com/orbito7)
 
 ## Licence
 
