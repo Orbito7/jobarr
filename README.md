@@ -178,6 +178,10 @@ one-time steps for moving to the new service and image names.
 
 <!-- /old-names -->
 
+## Support
+
+If Jobarr saved you time or helped you land an offer, you can [support it on Ko-fi](https://ko-fi.com/orbito7).
+
 ## Licence
 
 AGPL-3.0. See `LICENSE`.
