@@ -20,6 +20,38 @@ from jobarr.feed import db as jw_db
 JOBWATCH_FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "feed" / "fixtures"
 
 
+_ORIG_SQLITE_CONNECT = None
+
+
+def pytest_sessionstart(session):
+    """Use PRAGMA synchronous = OFF on temp SQLite DBs during pytest."""
+    global _ORIG_SQLITE_CONNECT
+    import sqlite3
+    if _ORIG_SQLITE_CONNECT is not None:
+        return
+    _ORIG_SQLITE_CONNECT = sqlite3.connect
+
+    def _fast_connect(*args, **kwargs):
+        conn = _ORIG_SQLITE_CONNECT(*args, **kwargs)
+        first = str(args[0]) if args else ""
+        if not (first.startswith("file:") and "mode=ro" in first):
+            try:
+                conn.execute("PRAGMA synchronous = OFF")
+            except sqlite3.Error:
+                pass
+        return conn
+
+    sqlite3.connect = _fast_connect
+
+
+def pytest_sessionfinish(session, exitstatus):
+    global _ORIG_SQLITE_CONNECT
+    if _ORIG_SQLITE_CONNECT is not None:
+        import sqlite3
+        sqlite3.connect = _ORIG_SQLITE_CONNECT
+        _ORIG_SQLITE_CONNECT = None
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "no_profile: the test needs no saved Profile and must not create jobhub.db")
 
