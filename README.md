@@ -14,6 +14,12 @@
   <a href="#security">Security</a>
 </p>
 
+<p align="center">
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat" /></a>
+  <a href="#set-up"><img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ED?style=flat&logo=docker&logoColor=white" /></a>
+  <a href="https://ko-fi.com/orbito7"><img alt="Support on Ko-fi" src="https://img.shields.io/badge/Support_on_Ko--fi-FF5E5B?style=flat&logo=ko-fi&logoColor=white" /></a>
+</p>
+
 # Jobarr
 
 Jobarr helps you apply to jobs faster without making things up. You paste a job
