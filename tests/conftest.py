@@ -134,6 +134,14 @@ def demo(cfg) -> Config:
 
 
 @pytest.fixture(autouse=True)
+def _no_answer_tasks(monkeypatch):
+    """The answers-only step is off unless a test asks for it (tests/test_answer_tasks.py puts
+    the real `ensure` back): a ready job with no saved answers would otherwise wait for it."""
+    from jobarr import answer_tasks
+    monkeypatch.setattr(answer_tasks, "ensure", lambda *a, **k: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_password(monkeypatch):
     """Keep a JOBARR_PASSWORD or JOBHUB_PASSWORD from the real environment out of every test."""
     monkeypatch.delenv("JOBARR_PASSWORD", raising=False)
@@ -317,3 +325,31 @@ def ready_demo_run(cfg, c, **snap) -> dict:
     (out / "R.pdf").write_bytes(b"%PDF-resume")
     (out / "C.pdf").write_bytes(b"%PDF-cover")
     return run
+
+
+# ---------------------------------------------------------------- a companion on built-in boards
+COMPANION_BODY = '''
+class A:
+    api = 2
+    key = "companion"
+    label = "Companion"
+    extends = ("greenhouse", "lever")
+    autopilot = True
+    def ingest(self, payload, source=None):
+        if not isinstance(payload, dict):
+            raise PluginError("bad")
+        return {**payload, "extra": {"seen_source": source}}
+PLUGIN = A()
+'''
+
+
+def companion_cfg(cfg, body: str = COMPANION_BODY) -> Config:
+    """`cfg` with a companion add-on (`companion`, extends greenhouse and lever) in its own
+    adapters folder. Use with the `builtins` fixture; the caller loads or creates the app."""
+    import dataclasses
+    root = Path(cfg.repo_path).parent / "adapters"
+    folder = root / "companion"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "__init__.py").write_text(
+        "from jobarr.plugin_api import PluginError\n" + body, encoding="utf-8")
+    return dataclasses.replace(cfg, adapters_dir=str(root))

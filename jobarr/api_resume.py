@@ -311,6 +311,8 @@ def create_resume_api(cfg: Config) -> Blueprint:
                     if (not str(use.get("short_name") or "").strip()
                             and str(use.get("full_name") or "").strip() == saved.get("full_name")):
                         use["short_name"] = saved.get("short_name") or ""
+                    for k in profile.FORM_FIELDS:  # the review block never shows these: keep them
+                        use.setdefault(k, saved.get(k) or "")
                 try:
                     profile_data = profile.validate(use)
                 except profile.ProfileError as e:
@@ -319,7 +321,9 @@ def create_resume_api(cfg: Config) -> Blueprint:
                     stored = profile.validate(stored) if stored else stored
                 except profile.ProfileError:
                     pass
-                changed = profile_data != stored or (isinstance(saved, dict) and profile_data != saved)
+                def core(d):  # only what goes on the resume decides a rebuild
+                    return {k: v for k, v in d.items() if k not in profile.FORM_FIELDS} if isinstance(d, dict) else d
+                changed = core(profile_data) != core(stored) or (isinstance(saved, dict) and core(profile_data) != core(saved))
             try:
                 vid = rs.approve(conn, did, root=root, profile_data=profile_data)
             except rs.Conflict as e:

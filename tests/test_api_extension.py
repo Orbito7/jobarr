@@ -25,7 +25,9 @@ SOURCE_ROUTES = [
     ("GET", "/api/ext/{source}/jobs?ids=1"),
     ("GET", "/api/ext/{source}/ready"),
     ("GET", "/api/ext/{source}/queue"),
+    ("GET", "/api/ext/{source}/answers/1"),
     ("POST", "/api/ext/{source}/queue/1"),
+    ("POST", "/api/ext/{source}/queue/1/progress"),
     ("POST", "/api/ext/{source}/queue/1/requeue"),
     ("POST", "/api/ext/{source}/queue/1/ignore"),
     ("GET", "/api/ext/{source}/x/anything"),
@@ -76,12 +78,16 @@ def _result(c, job_id, result, **kw):
 
 # ---------------------------------------------------------------- auth and sources
 def test_ping_lists_sources(ext):
-    assert ext.get("/api/ext/ping", headers=H).get_json() == {"ok": True, "api": 1, "sources": ["demo"]}
+    assert ext.get("/api/ext/ping", headers=H).get_json() == {
+        "ok": True, "api": 1, "sources": ["demo"],
+        "autopilot_settings": {"submit_when_ready": "visible", "daily_limit": 25}}
 
 
 def test_ping_with_no_adapter_lists_none(cfg, monkeypatch):
     c = _client(cfg, monkeypatch)
-    assert c.get("/api/ext/ping", headers=H).get_json() == {"ok": True, "api": 1, "sources": []}
+    assert c.get("/api/ext/ping", headers=H).get_json() == {
+        "ok": True, "api": 1, "sources": [],
+        "autopilot_settings": {"submit_when_ready": "visible", "daily_limit": 25}}
 
 
 def test_no_key_set_is_503(demo, monkeypatch):
@@ -139,7 +145,9 @@ def _with_board(cfg):
 def test_ping_lists_extension_sources_only(cfg, monkeypatch, with_profile):
     c = _client(_with_board(cfg), monkeypatch)
     r = c.get("/api/ext/ping", headers=H)
-    assert r.get_json() == {"ok": True, "api": 1, "sources": ["demo"]}
+    assert r.get_json() == {
+        "ok": True, "api": 1, "sources": ["demo"],
+        "autopilot_settings": {"submit_when_ready": "visible", "daily_limit": 25}}
 
 
 def test_a_board_without_ingest_answers_404_on_source_routes(cfg, monkeypatch, with_profile):
@@ -351,7 +359,7 @@ def test_ready_lists_only_its_source(ext, demo):
 def test_queue_shape(ext, demo):
     _send(ext)
     d = _queue(ext)
-    assert set(d) == {"ok", "next", "waiting", "needs_answers", "held_up", "stopped"}
+    assert set(d) == {"ok", "next", "waiting", "needs_answers", "held_up", "stopped", "limit"}
     assert d["next"] is None
     assert [(w["job_id"], w["posting_id"]) for w in d["waiting"]] == [(JID, JID)]
 
@@ -665,3 +673,302 @@ def test_in_flight_routes_still_work_when_off(ext, demo):
     r = _result(ext, JID, "applied")
     assert r.status_code == 200 and r.get_json()["status"] == "applied"
     assert _job(demo)["user_status"] == "applied"
+
+
+# ---------------------------------------------------------------- a companion on built-in boards
+from tests.conftest import companion_cfg  # noqa: E402
+
+GH_PAYLOAD = {"job_id": "77", "company": "acme", "organization": "Acme Corp",
+              "title": "Platform Intern", "url": "https://boards.greenhouse.io/acme/jobs/77",
+              "description": "Build platforms in Python.", "location": "Metropolis"}
+
+
+@pytest.fixture
+def comp_cfg(cfg, builtins):
+    return companion_cfg(cfg)
+
+
+@pytest.fixture
+def comp(comp_cfg, monkeypatch, with_profile):
+    return ext_client(comp_cfg, monkeypatch)
+
+
+def test_ping_lists_built_ins_that_have_a_companion(comp):
+    sources = comp.get("/api/ext/ping", headers=H).get_json()["sources"]
+    assert sources == ["greenhouse", "lever", "companion"]
+
+
+def test_postings_for_a_built_in_use_the_companion_ingest_with_source(comp, comp_cfg):
+    r = comp.post("/api/ext/greenhouse/postings", headers=H, json=GH_PAYLOAD)
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert body["job_id"] == "77" and body["requested_at"]  # an apply source: asks for autopilot
+    stored = _job(comp_cfg, "greenhouse", "77")
+    assert json.loads(stored["raw"])["greenhouse"] == {"seen_source": "greenhouse"}
+    assert _row(comp_cfg, "greenhouse", "77")["status"] == "pending"
+    # the other target gets its own source passed
+    r = comp.post("/api/ext/lever/postings", headers=H, json={**GH_PAYLOAD, "job_id": "78"})
+    assert r.status_code == 200
+    assert json.loads(_job(comp_cfg, "lever", "78")["raw"])["lever"] == {"seen_source": "lever"}
+
+
+def test_companion_ingest_without_a_source_parameter_is_called_plain(cfg, builtins, monkeypatch,
+                                                                     with_profile):
+    body = '''
+class A:
+    api = 2
+    key = "companion"
+    label = "Companion"
+    extends = "greenhouse"
+    autopilot = True
+    def ingest(self, payload):
+        return {**payload, "extra": {"plain": True}}
+PLUGIN = A()
+'''
+    c = companion_cfg(cfg, body)
+    client = ext_client(c, monkeypatch)
+    assert client.post("/api/ext/greenhouse/postings", headers=H, json=GH_PAYLOAD).status_code == 200
+    assert json.loads(_job(c, "greenhouse", "77")["raw"])["greenhouse"] == {"plain": True}
+
+
+def test_a_built_in_without_a_companion_still_takes_no_jobs(comp):
+    for path in ("postings",):
+        r = comp.post(f"/api/ext/workday/{path}", headers=H, json=GH_PAYLOAD)
+        assert r.status_code == 404
+    assert comp.get("/api/ext/ashby/queue", headers=H).status_code == 404
+    assert comp.get("/api/ext/nosuch/queue", headers=H).status_code == 503
+
+
+def test_source_routes_work_for_a_built_in_with_a_companion(comp, comp_cfg):
+    assert comp.post("/api/ext/greenhouse/postings", headers=H, json=GH_PAYLOAD).status_code == 200
+    jobs = comp.get("/api/ext/greenhouse/jobs?ids=77", headers=H).get_json()["jobs"]
+    assert "77" in jobs and "queue" in jobs["77"]
+    assert comp.get("/api/ext/greenhouse/ready", headers=H).status_code == 200
+    assert comp.get("/api/ext/lever/jobs?ids=77", headers=H).get_json()["jobs"] == {}
+    assert comp.post("/api/ext/greenhouse/queue/77/ignore", headers=H,
+                     json={"ignored": True}).status_code == 200
+    assert comp.post("/api/ext/greenhouse/queue/77", headers=H,
+                     json={"result": "cancelled"}).get_json()["status"] == "cancelled"
+    assert comp.post("/api/ext/greenhouse/queue/77/requeue", headers=H).status_code == 200
+
+
+def test_queue_carries_the_url_for_a_companion_source(comp, comp_cfg):
+    assert comp.post("/api/ext/greenhouse/postings", headers=H, json=GH_PAYLOAD).status_code == 200
+    _finish(comp_cfg, "done", fit=8)
+    from tests.test_api_runs import _write_snapshot
+    run = _runs(comp_cfg)[-1]
+    _write_snapshot(comp_cfg, run)
+    out = Path(comp_cfg.repo_path) / run["out_folder"]
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "R.pdf").write_bytes(b"%PDF")
+    (out / "C.pdf").write_bytes(b"%PDF")
+    nxt = comp.get("/api/ext/greenhouse/queue", headers=H).get_json()["next"]
+    assert nxt and nxt["job_id"] == "77" and nxt["url"] == GH_PAYLOAD["url"]
+
+
+@pytest.mark.parametrize("off", ["companion", "greenhouse"])
+def test_companion_source_is_off_when_either_side_is_off(comp, comp_cfg, off):
+    switch_plugin(comp_cfg, off, False)
+    r = comp.post("/api/ext/greenhouse/postings", headers=H, json=GH_PAYLOAD)
+    assert r.status_code == 409 and "turned off" in r.get_json()["error"]
+    assert _job(comp_cfg, "greenhouse", "77") is None
+    switch_plugin(comp_cfg, off, True)
+    assert comp.post("/api/ext/greenhouse/postings", headers=H, json=GH_PAYLOAD).status_code == 200
+
+
+def test_queue_next_is_empty_when_the_companion_is_off(comp, comp_cfg):
+    assert comp.post("/api/ext/greenhouse/postings", headers=H, json=GH_PAYLOAD).status_code == 200
+    switch_plugin(comp_cfg, "companion", False)
+    assert comp.get("/api/ext/greenhouse/queue", headers=H).get_json()["next"] is None
+
+
+# ---------------------------------------------------------------- POST .../queue/<id>/claim
+def _claim(c, job_id=JID, **body):
+    return c.post(f"/api/ext/demo/queue/{job_id}/claim", headers=H, json=body)
+
+
+def test_claim_once_then_409_and_never_next_again(ext, demo):
+    run = _ready_run(demo, ext)
+    stamp = _row(demo)["requested_at"]
+    r = _claim(ext, run_id=run["id"], requested_at=stamp)
+    assert r.status_code == 200
+    assert r.get_json() == {"ok": True, "source": "demo", "job_id": JID, "run_id": run["id"]}
+    assert _row(demo)["status"] == "held_up" and _row(demo)["held_step"] == "submit-unconfirmed"
+    r = _claim(ext, run_id=run["id"], requested_at=stamp)
+    assert r.status_code == 409 and r.get_json()["ok"] is False
+    assert _queue(ext)["next"] is None
+    # confirmation ends it
+    assert _result(ext, JID, "applied").get_json()["status"] == "applied"
+
+
+def test_claim_refused_after_stop_or_wrong_run_or_bad_body(ext, demo):
+    run = _ready_run(demo, ext)
+    assert _claim(ext).status_code == 400
+    assert _claim(ext, run_id="1").status_code == 400
+    assert _claim(ext, run_id=run["id"]).status_code == 400  # no requested_at
+    assert _claim(ext, run_id=run["id"], requested_at="").status_code == 400
+    stamp = _row(demo)["requested_at"]
+    assert _claim(ext, run_id=run["id"] + 1, requested_at=stamp).status_code == 409
+    assert _row(demo)["status"] == "pending"
+    assert _result(ext, JID, "cancelled").status_code == 200
+    assert _claim(ext, run_id=run["id"], requested_at=stamp).status_code == 409
+    assert _row(demo)["status"] == "cancelled"
+
+
+def test_claim_refused_with_open_questions_or_warnings(ext, demo):
+    run = _ready_run(demo, ext, questions=["Which project?"])
+    assert _claim(ext, run_id=run["id"], requested_at=_row(demo)["requested_at"]).status_code == 409
+    assert _row(demo)["status"] == "pending"
+
+
+def test_claim_refused_with_check_warnings(ext, demo):
+    run = _ready_run(demo, ext, warnings=["R.pdf: 2 pages"])
+    assert _claim(ext, run_id=run["id"], requested_at=_row(demo)["requested_at"]).status_code == 409
+    assert _row(demo)["status"] == "pending"
+
+
+def test_claim_refused_when_the_plugin_is_off(ext, demo):
+    run = _ready_run(demo, ext)
+    switch_plugin(demo, "demo", False)
+    assert _claim(ext, run_id=run["id"], requested_at=_row(demo)["requested_at"]).status_code == 409
+    assert _row(demo)["status"] == "pending"
+
+
+def test_claim_needs_the_exact_current_stamp(ext, demo):
+    run = _ready_run(demo, ext)
+    assert _claim(ext, run_id=run["id"]).status_code == 400
+    assert _claim(ext, run_id=run["id"], requested_at=5).status_code == 400
+    r = _claim(ext, run_id=run["id"], requested_at="1999-01-01T00:00:00+00:00")
+    assert r.status_code == 409 and r.get_json()["error"] == "Request is stale."
+    assert _row(demo)["status"] == "pending"
+
+
+def test_claim_lock_survives_requeue_cancel_and_a_new_send(ext, demo):
+    run = _ready_run(demo, ext)
+    stamp = _row(demo)["requested_at"]
+    assert _claim(ext, run_id=run["id"], requested_at=stamp).status_code == 200
+    before = _row(demo)
+    r = ext.post(f"/api/ext/demo/queue/{JID}/requeue", headers=H)
+    assert r.status_code == 409 and "claimed" in r.get_json()["error"]
+    assert _result(ext, JID, "cancelled").get_json()["status"] == "held_up"
+    for k in ("status", "held_step", "requested_at"):
+        assert _row(demo)[k] == before[k]
+    assert _claim(ext, run_id=run["id"], requested_at=stamp).status_code == 409
+
+
+def test_timeout_report_refines_the_reason_but_keeps_the_lock(ext, demo):
+    run = _ready_run(demo, ext)
+    stamp = _row(demo)["requested_at"]
+    assert _claim(ext, run_id=run["id"], requested_at=stamp).status_code == 200
+    msg = "Submit was pressed once; no confirmation arrived"
+    r = _result(ext, JID, "held_up", error=msg, step="submit-unconfirmed", requested_at=stamp)
+    assert r.status_code == 200 and r.get_json()["status"] == "held_up"
+    row = _row(demo)
+    assert row["last_error"] == msg and row["held_step"] == "submit-unconfirmed"
+    # another step never overwrites the lock
+    _result(ext, JID, "held_up", error="other", step="package-save", requested_at=stamp)
+    row = _row(demo)
+    assert row["last_error"] == msg and row["held_step"] == "submit-unconfirmed"
+    assert _claim(ext, run_id=run["id"], requested_at=stamp).status_code == 409
+
+
+def test_profile_read_for_the_extension_carries_every_form_field(ext):
+    from jobarr import profile
+    p = ext.get("/api/profile", headers=EXT_HEADERS).get_json()["profile"]
+    assert all(k in p for k in profile.FORM_FIELDS)
+    for k in ("current_employer", "salary_expectation", "onsite_ok", "previously_employed", "consent_ack"):
+        assert p[k] == ""
+
+
+# ---------------------------------------------------------------- autopilot settings and daily limit
+def test_ping_carries_autopilot_settings(ext, cfg):
+    _sql(cfg, "INSERT INTO settings (key, value, updated_at) VALUES ('autopilot_submit_when_ready','hidden','x')")
+    _sql(cfg, "INSERT INTO settings (key, value, updated_at) VALUES ('autopilot_daily_limit','7','x')")
+    assert ext.get("/api/ext/ping", headers=H).get_json()["autopilot_settings"] == {
+        "submit_when_ready": "hidden", "daily_limit": 7}
+
+
+def _set_limit(cfg, n):
+    _sql(cfg, "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('autopilot_daily_limit',?,'x')", str(n))
+
+
+def _applied_elsewhere(cfg, job_id, ago_hours):
+    from datetime import datetime, timedelta, timezone
+    t = (datetime.now(timezone.utc) - timedelta(hours=ago_hours)).isoformat(timespec="seconds")
+    _sql(cfg, "INSERT INTO autopilot (source, job_id, requested_at, status, updated_at)"
+              " VALUES ('demo',?,?,'applied',?)", job_id, t, t)
+
+
+def test_queue_withholds_next_at_the_daily_limit(ext, demo):
+    _ready_run(demo, ext)
+    assert _queue(ext)["limit"] == {"applied_24h": 0, "max": 25, "reached": False}
+    assert _queue(ext)["next"] is not None
+    _set_limit(demo, 2)
+    _applied_elsewhere(demo, "old1", 30)  # outside the window: not counted
+    _applied_elsewhere(demo, "a1", 1)
+    d = _queue(ext)
+    assert d["limit"] == {"applied_24h": 1, "max": 2, "reached": False} and d["next"] is not None
+    _applied_elsewhere(demo, "a2", 2)
+    d = _queue(ext)
+    assert d["limit"] == {"applied_24h": 2, "max": 2, "reached": True}
+    assert d["next"] is None
+
+
+def test_claim_refused_at_the_daily_limit(ext, demo):
+    run = _ready_run(demo, ext)
+    stamp = _row(demo)["requested_at"]
+    _set_limit(demo, 1)
+    _applied_elsewhere(demo, "a1", 1)
+    r = _claim(ext, run_id=run["id"], requested_at=stamp)
+    assert r.status_code == 409 and "limit" in r.get_json()["error"].lower()
+    assert _row(demo)["status"] == "pending"
+
+
+# ---------------------------------------------------------------- POST .../queue/<id>/progress
+def _progress(c, job_id=JID, **body):
+    return c.post(f"/api/ext/demo/queue/{job_id}/progress", headers=H, json=body)
+
+
+def test_progress_is_stored_and_replaced(ext, demo):
+    _ready_run(demo, ext)
+    r = _progress(ext, step="fill", detail="Filled 3 of 19 fields")
+    assert r.status_code == 200 and r.get_json() == {"ok": True}
+    row = _row(demo)
+    assert (row["progress_step"], row["progress_detail"]) == ("fill", "Filled 3 of 19 fields")
+    assert row["progress_at"]
+    assert _progress(ext, step="check", detail="").status_code == 200
+    assert _row(demo)["progress_step"] == "check"
+    assert _progress(ext, step="open").status_code == 200  # detail is optional
+
+
+def test_progress_validation_and_unknown_job(ext, demo):
+    _ready_run(demo, ext)
+    for body in ({}, {"step": ""}, {"step": 1}, {"step": "x" * 41}, {"step": "a", "detail": 5},
+                 {"step": "a", "detail": "y" * 201}):
+        assert _progress(ext, **body).status_code == 400, body
+    assert _progress(ext, step="x" * 40, detail="y" * 200).status_code == 200
+    assert _progress(ext, "999999", step="fill").status_code == 404
+    assert ext.post(f"/api/ext/demo/queue/{JID}/progress", headers=H, data="nope").status_code == 400
+
+
+def test_progress_only_while_pending_or_claimed(ext, demo):
+    run = _ready_run(demo, ext)
+    stamp = _row(demo)["requested_at"]
+    assert _claim(ext, run_id=run["id"], requested_at=stamp).status_code == 200
+    assert _progress(ext, step="submit", detail="Submitting").status_code == 200  # claimed
+    _sql(demo, "UPDATE autopilot SET status='held_up', held_step='package-save'")
+    assert _progress(ext, step="fill").status_code == 409
+    _sql(demo, "UPDATE autopilot SET status='applied'")
+    assert _progress(ext, step="fill").status_code == 409
+
+
+def test_progress_cleared_on_applied_held_cancelled(ext, demo):
+    for i, (result, extra) in enumerate((("applied", {}), ("held_up", {"error": "x", "step": "fill"}),
+                                         ("cancelled", {}))):
+        if i:
+            _sql(demo, "DELETE FROM autopilot")
+        _ready_run(demo, ext)
+        assert _progress(ext, step="fill", detail="d").status_code == 200
+        assert _result(ext, JID, result, **extra).status_code == 200
+        row = _row(demo)
+        assert (row["progress_step"], row["progress_detail"], row["progress_at"]) == (None,) * 3, result

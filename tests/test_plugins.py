@@ -171,7 +171,7 @@ def test_plugin_api_names():
         "PluginError", "get_job", "job_state", "run_pdfs", "get_run", "profile",
         "doc_prefix", "set_job_status", "connect", "import_autopilot_rows", "settings", "config",
         "current_run", "Job", "PartialFetch", "get_json", "get_text", "post_json", "HttpError",
-        "strip_html"}
+        "strip_html", "remember_answer"}
     for n in plugin_api.__all__:
         assert hasattr(plugin_api, n)
 
@@ -401,3 +401,170 @@ def test_uses_filters_defaults_to_has_fetch():
     assert plugins.uses_filters(Loaded("b", "B", Board(), {})) is True
     assert plugins.uses_filters(Loaded("e", "E", Ext(), {})) is False
     assert plugins.uses_filters(Loaded("e", "E", Pinned(), {})) is True
+
+
+# ---------------------------------------------------------------- companions (`extends`)
+COMPANION_SRC = textwrap.dedent('''
+    class A:
+        api = 2
+        key = "companion"
+        label = "Companion"
+        extends = {extends}
+        autopilot = {autopilot}
+        hints = {{"after_apply": "done"}}
+        def ingest(self, payload, source=None):
+            return payload
+        def describe(self, job):
+            return {{"ref": "R"}}
+    PLUGIN = A()
+''')
+
+
+def _companion(extends='("greenhouse", "lever")', autopilot="True"):
+    return COMPANION_SRC.format(extends=extends, autopilot=autopilot)
+
+
+def test_companion_is_attached_to_each_target(builtins, cfg, tmp_path):
+    reg = load(cfg_for(cfg, tmp_path, _companion()))
+    assert reg.errors == []
+    comp = reg.get("companion")
+    for key in ("greenhouse", "lever"):
+        assert reg.get(key).companion is comp
+    assert reg.get("ashby").companion is None and comp.companion is None
+    assert reg.get("greenhouse").builtin and reg.get("greenhouse").key == "greenhouse"
+
+
+@pytest.mark.parametrize("extends", ['"ashby"', '["ashby"]', '("ashby",)'])
+def test_extends_may_be_a_string_or_a_sequence(builtins, cfg, tmp_path, extends):
+    reg = load(cfg_for(cfg, tmp_path, _companion(extends)))
+    assert reg.errors == [] and reg.get("ashby").companion is reg.get("companion")
+
+
+@pytest.mark.parametrize("extends", ['""', "()", "[]", "42", '(1,)', '("Bad Key",)', '{"ashby"}',
+                                     '("ashby", None)'])
+def test_bad_extends_is_rejected(builtins, cfg, tmp_path, extends):
+    reg = load(cfg_for(cfg, tmp_path, _companion(extends)))
+    assert reg.get("companion") is None
+    assert [e["name"] for e in reg.errors] == ["a0"] and "extends" in reg.errors[0]["reason"]
+    assert all(reg.get(k).companion is None for k in plugins.BUILTIN)
+
+
+def test_extends_unknown_or_non_builtin_target_is_an_error(builtins, cfg, tmp_path):
+    reg = load(cfg_for(cfg, tmp_path, _companion('("greenhouse", "nosuch")')))
+    assert reg.get("greenhouse").companion is reg.get("companion")  # the valid target still works
+    assert len(reg.errors) == 1 and 'extends "nosuch"' in reg.errors[0]["reason"]
+    assert "not a loaded built-in" in reg.errors[0]["reason"]
+    # another external plug-in is not a built-in either
+    reg = load(cfg_for(cfg, tmp_path / "b", PLUGIN_SRC, _companion('("demo",)')))
+    assert reg.get("demo").companion is None
+    assert "not a loaded built-in" in reg.errors[0]["reason"]
+
+
+def test_a_second_companion_for_the_same_target_is_an_error(builtins, cfg, tmp_path):
+    second = _companion('("lever", "ashby")').replace('"companion"', '"otherapply"')
+    reg = load(cfg_for(cfg, tmp_path, _companion('("lever",)'), second))
+    assert reg.get("lever").companion.key == "companion"
+    assert reg.get("ashby").companion.key == "otherapply"
+    assert len(reg.errors) == 1
+    assert 'extends "lever"' in reg.errors[0]["reason"] and "companion" in reg.errors[0]["reason"]
+
+
+def test_a_companion_cannot_reuse_a_builtin_key(builtins, cfg, tmp_path):
+    reg = load(cfg_for(cfg, tmp_path, _companion().replace('"companion"', '"greenhouse"')))
+    assert reg.errors == [{"name": "a0", "reason": 'Key "greenhouse" is already loaded.'}]
+    assert all(reg.get(k).companion is None for k in plugins.BUILTIN)
+
+
+def test_a_loaded_without_builtins_has_no_target(cfg, tmp_path):
+    reg = load(cfg_for(cfg, tmp_path, _companion('("greenhouse",)')), builtin=False)
+    assert reg.keys() == ["companion"] and "not a loaded built-in" in reg.errors[0]["reason"]
+
+
+def test_is_extension_and_is_apply_follow_the_companion(builtins, cfg, tmp_path):
+    plain = load(cfg)
+    assert not plugins.is_extension(plain.get("greenhouse"))
+    assert not plugins.is_apply(plain.get("greenhouse"))
+    reg = load(cfg_for(cfg, tmp_path, _companion()))
+    gh = reg.get("greenhouse")
+    assert plugins.is_extension(gh) and plugins.is_apply(gh) and plugins.is_board(gh)
+    assert not plugins.is_extension(reg.get("workday"))
+    assert "greenhouse" in [x.key for x in reg.extension_sources()]
+    assert "workday" not in [x.key for x in reg.extension_sources()]
+
+
+def test_a_companion_without_autopilot_is_an_extension_not_an_apply(builtins, cfg, tmp_path):
+    reg = load(cfg_for(cfg, tmp_path, _companion(autopilot="False")))
+    gh = reg.get("greenhouse")
+    assert plugins.is_extension(gh) and not plugins.is_apply(gh)
+
+
+def test_a_companion_without_ingest_is_no_extension(builtins, cfg, tmp_path):
+    body = _companion().replace("def ingest", "def not_ingest")
+    gh = load(cfg_for(cfg, tmp_path, body)).get("greenhouse")
+    assert gh.companion is not None and not plugins.is_extension(gh) and not plugins.is_apply(gh)
+
+
+def test_call_and_attr_check_the_plugin_then_the_companion(builtins, cfg, tmp_path):
+    gh = load(cfg_for(cfg, tmp_path, _companion())).get("greenhouse")
+    assert call(gh, "describe", {}) == {"ref": "R"}  # from the companion
+    assert plugins.attr(gh, "hints") == {"after_apply": "done"}
+    assert plugins.attr(gh, "label_nothing", "dflt") == "dflt"
+    assert plugins.attr(gh, "needs_target", "dflt") is not None  # the plug-in's own wins
+    assert plugins.describe(gh, {"job_id": "1", "raw": "{}", "ats": "greenhouse"})["ref"] == "R"
+    # the built-in's own member wins over the companion's
+    assert call(gh, "detect", "https://boards.greenhouse.io/acme") is not None
+
+
+def test_enabled_needs_the_companion_on_too(builtins, cfg, tmp_path):
+    from tests.conftest import switch_plugin
+    c = cfg_for(cfg, tmp_path, _companion())
+    gh = load(c).get("greenhouse")
+    assert plugins.enabled(c, "greenhouse", gh) and plugins.enabled(c, "greenhouse")
+    switch_plugin(c, "companion", False)
+    assert not plugins.enabled(c, "greenhouse", gh) and not plugins.enabled(c, "greenhouse")
+    assert plugins.enabled(c, "lever", load(c).get("lever")) is False  # lever shares the companion
+    assert plugins.enabled(c, "workday")
+    switch_plugin(c, "companion", True)
+    switch_plugin(c, "greenhouse", False)
+    assert not plugins.enabled(c, "greenhouse", gh) and plugins.enabled(c, "lever")
+
+
+def test_a_companion_that_fails_migration_is_detached(builtins, cfg, tmp_path):
+    body = _companion().replace("def describe", "def migrate(self, conn):\n        raise RuntimeError('no')\n    def describe")
+    c = cfg_for(cfg, tmp_path, body)
+    reg = plugins.load(c)
+    assert reg.get("greenhouse").companion is not None
+    plugins.migrate(reg)
+    assert reg.get("companion") is None
+    assert all(reg.get(k).companion is None for k in plugins.BUILTIN)
+    assert any("Migration failed" in e["reason"] for e in reg.errors)
+
+
+# ---------------------------------------------------- setup_issues and apply_url
+def test_get_plugins_lists_setup_issues(cfg):
+    from tests.conftest import with_adapter
+    from jobarr.app import create_app
+    c = with_adapter(cfg, "needy", '''
+        def setup_issues(self, cfg):
+            return [{"message": "Missing city", "link": "/profile", "action": "Open Profile"},
+                    {"message": ""}, "junk"]
+    ''')
+    c = with_adapter(c, "fine")
+    c = with_adapter(c, "broken", '''
+        def setup_issues(self, cfg):
+            raise RuntimeError("boom")
+    ''')
+    app = create_app(c)
+    app.config["TESTING"] = True
+    got = app.test_client().get("/api/plugins").get_json()["plugins"]
+    by = {p["key"]: p for p in got}
+    assert by["needy"]["issues"] == [{"message": "Missing city", "link": "/profile", "action": "Open Profile"}]
+    assert by["fine"]["issues"] == [] and by["broken"]["issues"] == []
+    # the same list rides on /api/config for the Settings page
+    conf = app.test_client().get("/api/config").get_json()["plugins"]
+    assert {p["key"]: p["issues"] for p in conf}["needy"][0]["message"] == "Missing city"
+
+
+def test_builtin_plugins_have_no_issues(client_with_demo):
+    got = client_with_demo.get("/api/plugins").get_json()["plugins"]
+    assert got and all(p["issues"] == [] for p in got)

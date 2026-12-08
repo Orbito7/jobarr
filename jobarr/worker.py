@@ -18,7 +18,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import agent_guard, applications, checks, env, memory, plugin_api, plugins, posting_links, procutil, profile, resume_store, resume_tex, resume_worker, runfiles, runs, settings, setup_state, usage_limit
+from . import agent_guard, answer_tasks, applications, checks, env, form_questions, freetext, memory, memory_routing, memory_tidy, plugin_api, plugins, posting_links, procutil, profile, resume_store, resume_tex, resume_worker, runfiles, runs, settings, setup_state, usage_limit
 from .config import load_config
 from .locks import manual_session_active
 from .results import ResultError, read_result, validate_result
@@ -62,7 +62,7 @@ _PROTECTED = ("./resume/**", "./prompts/**", "./.claude/**",
               "./scripts/**", "./tests/**", "./docs/**", "./jobs/**", "./.git/**",
               "./AGENTS.md", "./CLAUDE.md", "./README.md", "./.gitignore",
               "./out/**/master.tex", "./out/**/profile.json", "./out/**/letter-template.tex",
-              "./out/**/footer.png", "./out/**/source-notes.md")
+              "./out/**/footer.png", "./out/**/source-notes.md", "./out/**/form-questions.json")
 
 
 def disallowed_tools() -> str:
@@ -289,9 +289,6 @@ def _run_claude(cfg, run: dict, claude_bin: str, timeout_s: float, heartbeat,
     runs_dir.mkdir(parents=True, exist_ok=True)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Always rewritten, so a run never sees an older copy of memory.
-    (out_dir / "memory.md").write_text(memory_md or memory.render_markdown([], date.today().isoformat()),
-                                       encoding="utf-8")
     # The run's read-only files: profile.json, the filled letter template, a snapshot of
     # Jobarr's live master resume (revise runs too), the footer image when it is on, and the
     # job's adapter's prompt notes (source-notes.md) when it has them.
@@ -310,6 +307,12 @@ def _run_claude(cfg, run: dict, claude_bin: str, timeout_s: float, heartbeat,
             change_path.write_text(change + "\n", encoding="utf-8")
         else:
             change_path.unlink(missing_ok=True)
+    staged = _stage_form_questions(cfg, run, out_dir)
+    if callable(memory_md):
+        memory_md = memory_md(cfg, run, out_dir, staged)
+    # Always rewritten, so a run never sees an older copy of memory.
+    (out_dir / "memory.md").write_text(memory_md or memory.render_markdown([], date.today().isoformat()),
+                                       encoding="utf-8")
     result_path = out_dir / "result.json"
     before = None
     if run["kind"] == "revise":
@@ -358,6 +361,8 @@ def _run_claude(cfg, run: dict, claude_bin: str, timeout_s: float, heartbeat,
     _save_copy(cfg, run, out_dir, result, runs_dir / f"{run['id']}.result.json", master_tex,
                prof, footer, notes)
     status, fit, error = result["status"], result.get("fit"), None
+    if status == "done":
+        _save_form_answers(cfg, run, out_dir, staged)
     if status == "failed":
         error = result["error"]
     elif status == "done" and run["kind"] == "apply":
@@ -366,6 +371,55 @@ def _run_claude(cfg, run: dict, claude_bin: str, timeout_s: float, heartbeat,
         except Exception as e:  # noqa: BLE001 - the run itself succeeded
             error = f"tracker row not saved: {e}"
     return status, fit, error
+
+
+def _stage_form_questions(cfg, run: dict, out_dir: Path) -> list:
+    """Write form-questions.json (the job's free-text application questions) into the out
+    folder for the run to answer, and return them. An apply run fetches them from the job's
+    board (best effort: [] on any problem); a revise run starts from the previous run's
+    answers, edits included. Never raises."""
+    items: list = []
+    try:
+        (out_dir / freetext.ANSWERS_FILE).unlink(missing_ok=True)
+        if run["kind"] == "revise":
+            conn = runs.connect(cfg.runs.runs_db)
+            try:
+                items = freetext.previous(conn, cfg.runs.runs_dir, run["out_folder"], run["id"]) or []
+            finally:
+                conn.close()
+        elif run.get("job_ats") and run.get("job_company") and run.get("job_id"):
+            conn = runs.connect(cfg.runs.runs_db)
+            try:
+                start = ((profile.get(conn) or {}).get("start_date") or "").strip()
+            finally:
+                conn.close()
+            items = [{"question": q["question"], "answer": "", "needs_user": False, "edited": False}
+                     for q in form_questions.fetch(run["job_ats"], run["job_company"], run["job_id"],
+                                                   availability=bool(start))]
+        target = out_dir / freetext.QUESTIONS_FILE
+        if items:
+            target.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        else:
+            target.unlink(missing_ok=True)
+    except Exception as e:  # noqa: BLE001 - answers are a bonus, never fail the run
+        freetext.say(f"could not stage questions: {e}")
+        return []
+    return items
+
+
+def _save_form_answers(cfg, run: dict, out_dir: Path, staged: list) -> None:
+    """After a done run: save its form-answers.json (lined up with the staged questions) as the
+    run's application answers. A revise that wrote none keeps the previous answers. Never raises."""
+    if not staged:
+        return
+    try:
+        try:
+            written = json.loads((out_dir / freetext.ANSWERS_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            written = staged if run["kind"] == "revise" else None
+        freetext.save(cfg.runs.runs_dir, run["id"], freetext.merge(staged, written))
+    except Exception as e:  # noqa: BLE001
+        freetext.say(f"could not save answers: {e}")
 
 
 def _resync_report(cfg, run: dict, out_dir: Path) -> None:
@@ -446,12 +500,35 @@ def _prepared(conn, run, row: dict, key, posting: str, link: Optional[str] = Non
         fit_notes=str(row.get("notes") or ""), run_id=run["id"])
 
 
-def _memory_md(conn) -> str:
-    today = date.today().isoformat()
-    try:
-        return memory.render_markdown(memory.list_facts(conn), today)
-    except Exception:  # noqa: BLE001 - a memory problem must never block a run
-        return memory.render_markdown([], today)
+JD_CHARS = 60000  # most of the job text read for memory routing
+
+
+def _job_text(cfg, run: dict, out_dir: Path) -> str:
+    """The posting text for memory routing: the saved jd.txt (a revise), else the inbox file."""
+    parts = [run.get("company") or "", run.get("title") or ""]
+    for path in (out_dir / "jd.txt", Path(cfg.repo_path) / (run.get("inbox_relpath") or "")):
+        try:
+            if path.is_file():
+                parts.append(path.read_text(encoding="utf-8", errors="replace")[:JD_CHARS])
+                break
+        except OSError:
+            continue
+    return "\n".join(parts)
+
+
+def _memory_md(conn):
+    """A callable the run calls once its form questions are staged: it gives memory.md with only
+    the facts relevant to this run (see memory_routing)."""
+    def build(cfg, run: dict, out_dir: Path, staged: list) -> str:
+        today = date.today().isoformat()
+        try:
+            return memory_routing.render(
+                memory.list_facts(conn), today, jd_text=_job_text(cfg, run, out_dir),
+                questions=[q.get("question") for q in staged if isinstance(q, dict)],
+                change_request=(run.get("change_request") or "") if run["kind"] == "revise" else "")
+        except Exception:  # noqa: BLE001 - a memory problem must never block a run
+            return memory.render_markdown([], today)
+    return build
 
 
 def _apply_memory_updates(cfg, conn, run: dict) -> None:
@@ -752,6 +829,7 @@ def main(argv: Optional[list] = None) -> None:
     conn = runs.connect(cfg.runs.runs_db)
     runs.recover_orphans(conn)
     resume_store.recover(conn)
+    answer_tasks.recover(conn)
     claude_bin = env.get("CLAUDE_BIN") or "claude"
     print(f"worker: {_claude_version(claude_bin)}", file=sys.stderr, flush=True)
     manual_lock = env.get("MANUAL_LOCK") or DEFAULT_MANUAL_LOCK
@@ -762,6 +840,15 @@ def main(argv: Optional[list] = None) -> None:
     # ticked before Pool.fill's gates so a by-hand check never waits on the usage limit.
     resume_jobs = resume_worker.ResumeJobs(cfg, claude_bin=claude_bin, manual_lock=manual_lock,
                                            pool=pool, should_stop=lambda: _stop)
+    tidy = memory_tidy.TidyJob(
+        cfg, pool=pool, say=lambda m: print(f"worker: {m}", file=sys.stderr, flush=True),
+        runner_factory=lambda: memory_tidy.claude_runner(
+            cfg, claude_bin, min(timeout_s, 600), should_stop=lambda: _stop))
+    answers = answer_tasks.AnswerJobs(
+        cfg, pool=pool, manual_lock=manual_lock,
+        say=lambda m: print(f"worker: {m}", file=sys.stderr, flush=True),
+        runner_factory=lambda: memory_tidy.claude_runner(
+            cfg, claude_bin, min(timeout_s, 600), should_stop=lambda: _stop, name="answers"))
     login_at = None
     first_login = True
     while not _stop:
@@ -776,6 +863,17 @@ def main(argv: Optional[list] = None) -> None:
                 print(f"worker resume error: {e}", file=sys.stderr, flush=True)
             outcome = pool.fill(conn)
             _write_state(conn, outcome, pool)
+            # answers-only tasks hold their job in autopilot's queue, so they start right away
+            try:
+                answers.tick(conn)
+            except Exception as e:  # noqa: BLE001 - never block tailoring runs
+                print(f"worker answers error: {e}", file=sys.stderr, flush=True)
+            # memory tidy: only when the queue is idle (fill said so: no run going, none queued,
+            # no usage-limit wait, no manual session) and no resume job is using Claude
+            try:
+                tidy.start(conn, idle=outcome == "idle" and not resume_jobs.busy())
+            except Exception as e:  # noqa: BLE001 - never block tailoring runs
+                print(f"worker memory tidy error: {e}", file=sys.stderr, flush=True)
         except Exception as e:  # noqa: BLE001 - keep the loop alive
             print(f"worker loop error: {e}", file=sys.stderr, flush=True)
             outcome = "idle"
@@ -788,6 +886,8 @@ def main(argv: Optional[list] = None) -> None:
     pool.stop_all()
     pool.join(25)
     resume_jobs.join(5)
+    tidy.join(5)
+    answers.join(5)
     try:
         runs.set_worker_state(conn, "offline")
     except Exception:  # noqa: BLE001

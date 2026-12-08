@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from flask import Blueprint, jsonify, request
 
-from . import memory, runs
+from . import memory, memory_tidy, runs
 from .config import Config
 
 
@@ -29,6 +29,37 @@ def create_memory_api(cfg: Config) -> Blueprint:
         try:
             facts = memory.list_facts(conn, include_archived=request.args.get("archived") == "1")
             return jsonify({"ok": True, "facts": facts, "topics": list(memory.TOPICS)})
+        finally:
+            conn.close()
+
+    @bp.get("/tidy")
+    def tidy_status():
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            return jsonify({"ok": True, **memory_tidy.status(conn)})
+        finally:
+            conn.close()
+
+    @bp.post("/tidy")
+    def tidy_now():
+        """Ask the worker to tidy; it does so the next time it is idle."""
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            if len(memory.list_facts(conn)) < 2:
+                return _err("Not enough facts to tidy.", 400)
+            memory_tidy.request(conn)
+            return jsonify({"ok": True, **memory_tidy.status(conn)}), 202
+        finally:
+            conn.close()
+
+    @bp.post("/tidy/<int:tidy_id>/undo")
+    def tidy_undo(tidy_id: int):
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            res = memory_tidy.undo(conn, tidy_id)
+            if res is None:
+                return _err("Nothing to undo.", 404)
+            return jsonify({"ok": True, **res, **memory_tidy.status(conn)})
         finally:
             conn.close()
 

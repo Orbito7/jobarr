@@ -18,7 +18,7 @@ from .http import HttpError, get_json, get_text, post_json
 __all__ = [
     "PluginError", "get_job", "job_state", "run_pdfs", "get_run", "profile",
     "doc_prefix", "set_job_status", "connect", "import_autopilot_rows",
-    "settings", "config", "current_run",
+    "settings", "config", "current_run", "remember_answer",
     "Job", "PartialFetch", "get_json", "get_text", "post_json", "HttpError", "strip_html",
 ]
 
@@ -140,3 +140,15 @@ def import_autopilot_rows(conn, source: str, rows) -> int:
     is left as it is. Runs in the caller's transaction; returns how many were inserted."""
     from . import autopilot  # lazy: autopilot reads jobs through get_job above
     return autopilot.import_rows(conn, source, rows)
+
+
+def remember_answer(cfg, question: str, answer: str, source: str = "answer:dock") -> str:
+    """Keep a user's own answer to an application question as a memory fact (topic
+    `answers`) so later runs can reuse it. Sensitive questions are skipped. Returns
+    "added", "updated", "same" or "skipped"."""
+    from . import answer_memory  # lazy: keep plug-in load light
+    conn = connect(cfg)
+    try:
+        return answer_memory.remember(conn, question, answer, source)
+    finally:
+        conn.close()

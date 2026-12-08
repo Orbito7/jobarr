@@ -97,6 +97,18 @@ A plug-in can take jobs from a browser extension that you run in your own logged
 - `hints`, a dict of short texts for the screens. See the reference.
 - `web.blueprint(core)`, in a `web` submodule, for routes of its own under `/api/ext/<key>/x/`. Only the web app imports it.
 
+### Apply on a built-in board with `extends`
+
+A built-in board such as Greenhouse already finds jobs but has no `ingest`, so it cannot take jobs from the extension or apply to them. A plug-in can add that without replacing the board. Set `extends` to one built-in key, or to a tuple or list of them: `extends = ("greenhouse", "lever", "ashby")`. The plug-in is the companion of each key it names. It still needs its own `api`, `label` and a `key` that no other plug-in has, and it can never use a built-in's `key`.
+
+- Each named built-in then counts as an extension source (and as an apply source when the companion has `autopilot = True`). Its jobs keep `ats = "greenhouse"` and so on, and its routes are `/api/ext/greenhouse/...`, not `/api/ext/<companion key>/...`.
+- Jobarr calls the companion's `ingest`, and passes `source=<built-in key>` when `ingest` accepts a `source` keyword (`ingest(payload, source=None)`). It also reads the companion's `describe`, `hints`, `prompt_notes`, `review_warnings`, `requires_footer` and other optional members when the built-in has none of its own. The built-in's own member always wins.
+- The built-in is on only while the companion is on too. Turning either off stops the queue from giving out those jobs.
+- A built-in takes one companion. If `extends` names a key that is not a loaded built-in, or one that already has a companion, that plug-in's error is shown in Settings and the target is skipped. A bad `extends` (not a key, or an empty list) stops the plug-in from loading.
+- The queue (`GET /api/ext/<source>/queue`) gives each job's `url`, so the extension knows which page to open.
+
+The web app asks for an apply with `POST /api/autopilot/<source>/<job_id>/request`, behind the login. It needs an apply source that is on and a stored job that is not marked applied. It answers `{ok, source, job_id, posting_id, requested_at}`: the Run page's "Apply with autopilot" button and the Jobs row menu use it.
+
 ### Abilities that touch applying, and their rules
 
 These make a plug-in more than a source. Each one has a safety rule.
@@ -118,12 +130,15 @@ The extension talks to Jobarr with a bearer key (`JOBARR_EXTENSION_KEY`) that Jo
 
 | Route | What it does |
 |---|---|
-| `GET /api/ext/ping` | `{ok, api: 1, sources: [keys]}` |
+| `GET /api/ext/ping` | `{ok, api: 1, sources: [keys], autopilot_settings: {submit_when_ready: "visible"\|"hidden", daily_limit}}` |
 | `POST /api/ext/<source>/postings` | `ingest` turns the payload into a job. Core saves it, queues tailoring and asks for an apply |
 | `GET /api/ext/<source>/jobs?ids=` | States for a list of ids |
 | `GET /api/ext/<source>/ready` | Recent jobs that have runs |
-| `GET /api/ext/<source>/queue` | The queue: next, waiting, needs answers, held up, stopped |
-| `POST /api/ext/<source>/queue/<job_id>` | A result report: `applied`, `failed`, `cancelled`, `held_up` or `handed_off` |
+| `GET /api/ext/<source>/answers/<job_id>` | The free-text application answers Claude wrote for the job's newest finished run: `{"ok": true, "answers": [{"question", "answer"}]}`, answered ones only, `[]` when none |
+| `GET /api/ext/<source>/queue` | The queue: next, waiting, needs answers, held up, stopped, and `limit: {applied_24h, max, reached}` (`next` is null while `reached`) |
+| `POST /api/ext/<source>/queue/<job_id>` | A result report: `applied`, `failed`, `cancelled`, `held_up` or `handed_off`. A `held_up` report may add `"questions"`: up to 30 `{"question": str (max 500), "type": "text" \| "textarea" \| "select" \| "radio" \| "checkbox" \| "file" \| "other", "options": [str] (optional, max 50 of max 200 chars)}` the live form still needs. They show on the run page for the user to answer; each report replaces the list, and `applied` clears it. A malformed list is a 400 |
+| `POST /api/ext/<source>/queue/<job_id>/claim` | Atomically claim a pending ready job before pressing Submit (moves it to `held_up` / `submit-unconfirmed`). 409 when the daily limit is reached |
+| `POST /api/ext/<source>/queue/<job_id>/progress` | Live progress while the extension applies: `{"step": str (max 40), "detail": str (max 200)}`. Accepted only while the job is pending or claimed (409 otherwise; 404 for an unknown job, 400 for bad input). Replaces the last report, no event row. Runs and the run page show it; no update for 90 s reads as stuck. Cleared when the job is applied, held up, failed or cancelled |
 | `POST /api/ext/<source>/queue/<job_id>/requeue` | Put a stopped job back in the queue |
 | `POST /api/ext/<source>/queue/<job_id>/ignore` | Mark the job Ignored, or clear it |
 | `GET /api/ext/runs/<id>/review` | Open questions and warnings of a finished run |
@@ -176,6 +191,9 @@ Members of `PLUGIN`.
 | `ingest(payload)` | extension | Turn the extension's payload into a job dict, and raise `PluginError` |
 | `describe(job)` | no | `{"ref", "deadline"}` for screens |
 | `autopilot` | no | `True` if it auto-applies. Default `False` |
+| `extends` | no | A built-in key, or a tuple or list of them, that this plug-in is the apply companion of |
+| `apply_url(job)` | no | Return the application URL for autopilot's `next` item without changing the stored posting link |
+| `setup_issues(cfg)` | no | Return what still needs setting up, as `[{"message", "link", "action"}]`. Settings, Plug-ins shows each as a warning with a link, like `{"link": "/profile", "action": "Open Profile"}` |
 | `migrate(conn)` | no | Create its own tables. No transaction of its own |
 | `clean_title(title)` | no | Strip noise from a title |
 | `prompt_notes(job)` | no | Extra tailoring instructions, quoted as data |
@@ -184,6 +202,10 @@ Members of `PLUGIN`.
 | `footer_aliases` | no | Other file names for the footer image, for older resumes |
 | `hints` | no | Short texts for the screens: `ref_label`, `needs_answers`, `after_apply`, `resend` |
 | `web.blueprint(core)` | no | A Flask blueprint at `/api/ext/<key>/x`. `core` is `jobarr.plugin_api` |
+
+What `setup_issues` does. Jobarr calls it each time Settings loads the plug-in list (`GET /api/plugins`), with the install's `cfg`. Each item has a `message` (what is missing), a `link` (a Jobarr page such as `/profile`) and an `action` (the link text). Return `[]` when all is ready. An error, or anything that is not a list of such items, is ignored. Read the Profile with `plugin_api.profile(cfg)`.
+
+What `apply_url` does. Jobs and Run detail open it, in place of the stored link, behind "Open apply page".
 
 What `hints` does. `ref_label` is the copy action on Jobs and Run detail ("Copy <ref_label>"). `needs_answers` shows under "Needs you" on Runs. `after_apply` replaces the line on Run detail that says to check both PDFs. `resend` is the toast after stopping autopilot for a job. Each shows only for jobs that the plug-in owns.
 
@@ -211,5 +233,6 @@ Names that `jobarr.plugin_api` gives a plug-in. This is the whole list. Anything
 | `set_job_status(cfg, ats, company, job_id, value, via)` | Set a job's status, and returns the old one |
 | `connect(cfg)` | A connection to Jobarr's database, for the plug-in's own tables |
 | `import_autopilot_rows(conn, source, rows)` | Bring queue rows in from an older table of your own |
+| `remember_answer(cfg, question, answer, source="answer:dock")` | Keep the user's own answer to an application question as a memory fact (topic `answers`). Sensitive questions are skipped. Returns `"added"`, `"updated"`, `"same"` or `"skipped"` |
 
 A plug-in that wants a file name prefix of its own sets `doc_prefix` in its settings. Core's download names use it first, then the Profile's short name.

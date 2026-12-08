@@ -1,7 +1,7 @@
 // Memory: the facts Claude uses on every application. Answers given on runs
 // are cleaned into facts here; the user edits them when they change.
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { MemoryFact } from "../lib/types";
+import type { MemoryFact, MemoryTidyStatus } from "../lib/types";
 import type { Navigate } from "../lib/router";
 import { api, ApiError } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
@@ -16,9 +16,16 @@ const TOPIC_LABEL: Record<string, string> = {
   ai: "AI & ML",
   data: "Data & analytics",
   it: "IT support & hardware",
+  answers: "Application answers",
   other: "Other",
   "letter-prefs": "Cover-letter preferences",
 };
+const TIDY_CONFIRM =
+  "Tidy memory now?\n\n" +
+  "Claude reads your facts and merges duplicates, shortens long ones, and archives outdated ones. " +
+  "Nothing is deleted, and Undo puts everything back.\n\n" +
+  "It uses a little of your Claude usage (one small call) and runs when no applications are running. " +
+  "Facts you edited in the last 7 days are left alone.";
 const topicLabel = (t: string) => TOPIC_LABEL[t] ?? t;
 const day = (iso: string) => iso.slice(0, 10);
 const errMsg = (e: unknown) => (e instanceof ApiError ? e.message : "Couldn't save. Check your connection and try again.");
@@ -40,6 +47,9 @@ export function MemoryPage({ onNavigate }: { onNavigate: Navigate }) {
   const [adding, setAdding] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [tidy, setTidy] = useState<MemoryTidyStatus | null>(null);
+  const [tidyBusy, setTidyBusy] = useState(false);
+  const [tidyError, setTidyError] = useState<string | null>(null);
   const [toast, setToast] = useState<MemoryFact | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
 
@@ -47,6 +57,51 @@ export function MemoryPage({ onNavigate }: { onNavigate: Navigate }) {
     if (res.data) setFacts(res.data.facts);
   }, [res.data]);
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+  useEffect(() => {
+    const ctl = new AbortController();
+    api.memoryTidy(ctl.signal).then(setTidy, () => undefined);
+    return () => ctl.abort();
+  }, []);
+  // a requested tidy is done by the worker when it is idle: look again until it has
+  useEffect(() => {
+    if (!tidy?.pending) return;
+    const t = window.setInterval(() => {
+      api.memoryTidy().then((s) => {
+        setTidy(s);
+        if (!s.pending) res.reload();
+      }, () => undefined);
+    }, 8000);
+    return () => window.clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tidy?.pending]);
+
+  async function tidyNow() {
+    if (tidyBusy) return;
+    if (!window.confirm(TIDY_CONFIRM)) return;
+    setTidyBusy(true);
+    setTidyError(null);
+    try {
+      setTidy(await api.memoryTidyNow());
+    } catch (e) {
+      setTidyError(errMsg(e));
+    } finally {
+      setTidyBusy(false);
+    }
+  }
+
+  async function tidyUndo() {
+    if (!tidy?.last || tidyBusy) return;
+    setTidyBusy(true);
+    setTidyError(null);
+    try {
+      setTidy(await api.memoryTidyUndo(tidy.last.id));
+      res.reload();
+    } catch (e) {
+      setTidyError(errMsg(e));
+    } finally {
+      setTidyBusy(false);
+    }
+  }
 
   const topics = res.data?.topics ?? Object.keys(TOPIC_LABEL);
 
@@ -153,11 +208,43 @@ export function MemoryPage({ onNavigate }: { onNavigate: Navigate }) {
         >
           {selecting ? "Done" : "Select"}
         </button>
+        <button
+          type="button"
+          onClick={tidyNow}
+          disabled={tidyBusy || tidy?.pending === true || facts.length < 2}
+          className={quietBtn + " border border-line"}
+        >
+          {tidy?.pending ? "Tidy queued" : "Tidy now"}
+        </button>
         <button type="button" onClick={() => setAdding(true)} disabled={adding || selecting} className={primaryBtn}>
           <Plus width={14} height={14} />
           Add fact
         </button>
       </div>
+
+      {(tidy?.last || tidy?.pending || tidy?.error || tidyError) && (
+        <div className="flex flex-col gap-1 text-[12px] text-muted" aria-live="polite">
+          {tidy?.pending && <p>Tidy requested. It runs when no applications are running.</p>}
+          {tidy?.last && (
+            <p className="tnum">
+              Last tidied {day(tidy.last.created_at)} ·{" "}
+              {[
+                `${tidy.last.merged} merged`,
+                tidy.last.rewritten > 0 ? `${tidy.last.rewritten} shortened` : "",
+                `${tidy.last.archived} archived`,
+              ]
+                .filter(Boolean)
+                .join(", ")}{" "}
+              ·{" "}
+              <button type="button" onClick={tidyUndo} disabled={tidyBusy} className="font-semibold text-accent-ink hover:underline">
+                Undo
+              </button>
+            </p>
+          )}
+          {tidy?.error && !tidy.pending && <p>The last tidy changed nothing: {tidy.error}</p>}
+          {tidyError && <Notice tone="error">{tidyError}</Notice>}
+        </div>
+      )}
 
       {adding && (
         <AddForm

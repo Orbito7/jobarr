@@ -19,20 +19,21 @@ import { bumpCounts } from "../lib/useCounts";
 import { isoDate, relativeDays, deadlineLabel, deadlineLong, safeHttpUrl } from "../lib/format";
 import { Chip, Dropdown, RowMenu, Loading, EmptyState, ErrorState, Notice, PageHeader, copyText } from "../components/ui";
 import { RunStatusPill } from "../components/RunStatusPill";
+import { BoardBadge, BOARD_LABELS } from "../components/BoardBadge";
 import { SkillMatchBadge, RedFlagBadge } from "../components/Badges";
 import { Search, Star, Briefcase, Play, FileDoc } from "../components/icons";
 
 const ROW_H = 60;
 const ROW_H_NARROW = 104; // phone: badge, age and actions on a third line
 const NARROW = 639;
+const SELECT_CAP = 25;
 const US_VALUES = ["untouched", "interested", "applied", "ignored"];
 const REPREPARE_CONFIRM =
   "This job already has finished documents. Prepare it again from scratch? That's another ~15 minute run, and it adds a new tracker row.";
 type SortMode = "newest" | "skill";
-// The Source filter's chips: All, each loaded source, and Job boards when the feed is on.
+// The Source filter's selectable chips (besides All): each loaded source, and Job boards when the feed is on.
 function sourceChoices(config: AppConfig): { value: string; label: string }[] {
   return [
-    { value: "all", label: "All" },
     ...config.sources.map((s) => ({ value: s.key, label: s.label })),
     ...(config.feed_enabled ? [{ value: "boards", label: "Job boards" }] : []),
   ];
@@ -76,7 +77,9 @@ export function JobsPage({ config, onNavigate }: { config: AppConfig; onNavigate
       use_filters: d.use_filters,
       hide_red: false,
       us: d.user_status.length ? d.user_status : ["all"],
-      src: "all",
+      src: ["all"],
+      board: ["all"],
+      ready: false,
     }),
     [d],
   );
@@ -224,6 +227,49 @@ export function JobsPage({ config, onNavigate }: { config: AppConfig; onNavigate
     });
   }, []);
 
+  const shownSelectable = useMemo(() => rows.slice(0, SELECT_CAP), [rows]);
+  const selectedShown = rows.filter((j) => selected[jobKey(j)]).length;
+  const allShownSelected = shownSelectable.length > 0 && shownSelectable.every((j) => selected[jobKey(j)]);
+  function toggleSelectAll() {
+    setResult(null);
+    setSelected(allShownSelected ? {} : Object.fromEntries(shownSelectable.map((j) => [jobKey(j), jobRef(j)])));
+  }
+
+  // Selected jobs autopilot can take now: ready, with a finished Prepare run.
+  const selectedJobs = rows.filter((j) => selected[jobKey(j)]);
+  // Already sent, applied or held: leave those to the row menu.
+  const apReady = selectedJobs.filter((j) => j.autopilot_ready && !j.autoapply);
+  const apEligible = apReady.filter((j) => j.run?.status === "done");
+  const apNeedPrepare = apReady.length - apEligible.length;
+  const [autopiloting, setAutopiloting] = useState(false);
+  const [apResult, setApResult] = useState<string | null>(null);
+  useEffect(() => {
+    if (!apResult) return;
+    const t = window.setTimeout(() => setApResult(null), 8000);
+    return () => window.clearTimeout(t);
+  }, [apResult]);
+
+  async function runAutopilot() {
+    if (autopiloting || apEligible.length === 0) return;
+    setAutopiloting(true);
+    setBanner(null);
+    let sent = 0;
+    let failed = 0;
+    for (const j of apEligible) {
+      try {
+        await api.requestAutopilot(j.source ?? j.ats, j.job_id);
+        sent++;
+      } catch {
+        failed++;
+      }
+    }
+    const skipped = selectedJobs.length - apEligible.length + failed;
+    setApResult(`Sent ${sent}, ${skipped} skipped`);
+    setSelected({});
+    setAutopiloting(false);
+    reload();
+  }
+
   async function runBatch() {
     if (batchingRef.current || selectedCount === 0) return;
     batchingRef.current = true;
@@ -247,7 +293,7 @@ export function JobsPage({ config, onNavigate }: { config: AppConfig; onNavigate
   }
   const reload = res.reload;
 
-  const showBar = selectedCount > 0 || result !== null;
+  const showBar = selectedCount > 0 || result !== null || apResult !== null;
 
   return (
     // Height-bounded so the list scrolls inside JobList and stays virtualized.
@@ -285,6 +331,23 @@ export function JobsPage({ config, onNavigate }: { config: AppConfig; onNavigate
               <span className="tnum text-flag-ink/80">{res.data!.red_flagged} red-flagged</span>
             )}
           </>
+        )}
+        {rows.length > 0 && (
+          <label className="ml-auto flex cursor-pointer items-center gap-2 text-ink">
+            <input
+              type="checkbox"
+              checked={allShownSelected}
+              onChange={toggleSelectAll}
+              className="h-[16px] w-[16px] cursor-pointer accent-[var(--color-accent)]"
+            />
+            <span className="tnum">
+              {selectedShown > 0
+                ? `Selected ${selectedShown} of ${rows.length}`
+                : rows.length > SELECT_CAP
+                  ? `Select all shown (${SELECT_CAP} max)`
+                  : "Select all shown"}
+            </span>
+          </label>
         )}
       </div>
 
@@ -333,6 +396,7 @@ export function JobsPage({ config, onNavigate }: { config: AppConfig; onNavigate
             onToggle={toggleSelect}
             onNavigate={onNavigate}
             onCopied={(text) => setBanner({ tone: "info", text })}
+            onChanged={reload}
             sources={config.sources}
           />
         )}
@@ -341,18 +405,18 @@ export function JobsPage({ config, onNavigate }: { config: AppConfig; onNavigate
       {showBar && (
         <div className="fixed inset-x-0 bottom-[var(--bottom-bar)] z-30 border-t border-line bg-surface/95 backdrop-blur-md md:left-[200px]">
           <div className="mx-auto flex max-w-3xl items-center gap-3 px-4 py-3" aria-live="polite">
-            {selectedCount === 0 && result ? (
+            {selectedCount === 0 && (result || apResult) ? (
               <>
-                <p className="min-w-0 flex-1 text-[14px] text-ink">{result.text}.</p>
+                <p className="min-w-0 flex-1 text-[14px] text-ink">{apResult ?? `${result!.text}.`}</p>
                 <button type="button" onClick={() => onNavigate({ name: "runs" })} className="shrink-0 text-[13px] font-semibold text-accent-ink hover:underline">
                   View runs
                 </button>
-                {result.saved > 0 && (
+                {!apResult && result && result.saved > 0 && (
                   <button type="button" onClick={() => onNavigate({ name: "saved" })} className="shrink-0 text-[13px] font-semibold text-accent-ink hover:underline">
                     Open Saved
                   </button>
                 )}
-                <button type="button" onClick={() => setResult(null)} className="shrink-0 text-[13px] text-muted hover:text-ink">
+                <button type="button" onClick={() => { setResult(null); setApResult(null); }} className="shrink-0 text-[13px] text-muted hover:text-ink">
                   Dismiss
                 </button>
               </>
@@ -368,6 +432,19 @@ export function JobsPage({ config, onNavigate }: { config: AppConfig; onNavigate
                     <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-app/40 border-t-app" />
                   )}
                   Prepare {plural(selectedCount, "job", "jobs")}
+                </button>
+                <button
+                  type="button"
+                  onClick={runAutopilot}
+                  disabled={autopiloting || batching || apEligible.length === 0}
+                  title="Send selected jobs with finished documents to autopilot"
+                  className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-md border border-accent/50 bg-accent-soft px-3 text-center text-[13px] font-semibold leading-tight text-accent-ink transition-[filter,transform] hover:brightness-110 active:scale-[0.98] disabled:opacity-50"
+                >
+                  {autopiloting && (
+                    <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-accent/40 border-t-accent" />
+                  )}
+                  Autopilot {apEligible.length}
+                  {apNeedPrepare > 0 ? ` (${apNeedPrepare} need Prepare first)` : ""}
                 </button>
                 <button
                   type="button"
@@ -430,6 +507,20 @@ function FilterBar({
     patch({ us: next.length ? next : ["all"] });
   }
 
+  const boardAll = filters.board.includes("all") || filters.board.length === 0;
+  function toggleBoard(value: string) {
+    const base = filters.board.filter((x) => x !== "all");
+    const next = base.includes(value) ? base.filter((x) => x !== value) : [...base, value];
+    patch({ board: next.length ? next : ["all"] });
+  }
+
+  const srcAll = filters.src.includes("all") || filters.src.length === 0;
+  function toggleSrc(value: string) {
+    const base = filters.src.filter((x) => x !== "all");
+    const next = base.includes(value) ? base.filter((x) => x !== value) : [...base, value];
+    patch({ src: next.length ? next : ["all"] });
+  }
+
   const locActive = filters.loc !== defaults.loc;
   const postedActive = filters.within !== defaults.within;
   const yoursActive = JSON.stringify(filters.us) !== JSON.stringify(defaults.us);
@@ -437,28 +528,53 @@ function FilterBar({
     filters.status !== defaults.status ||
     filters.use_filters !== defaults.use_filters ||
     filters.hide_red ||
-    filters.company !== "";
+    filters.company !== "" ||
+    !srcAll;
   const sortActive = sort !== "newest";
-  const srcActive = filters.src !== defaults.src;
-  const anyActive = locActive || postedActive || yoursActive || moreActive || sortActive || srcActive;
+  const srcActive = !srcAll;
+  const boardActive = !boardAll || filters.ready;
+  const anyActive = locActive || postedActive || yoursActive || moreActive || sortActive || srcActive || boardActive;
 
   const within = (w: string) => (w === "all" ? "all time" : `${w}d`);
   const yoursLabel = usAll
     ? "all"
     : filters.us[0] + (filters.us.length > 1 ? ` +${filters.us.length - 1}` : "");
   const groupLabel = "mt-1.5 text-[12px] font-medium text-muted first:mt-0";
-  const changedCount = [srcActive, locActive, postedActive, yoursActive, moreActive, sortActive].filter(Boolean).length;
+  const changedCount = [boardActive, locActive, postedActive, yoursActive, moreActive, sortActive].filter(Boolean).length;
   const choices = sourceChoices(config);
-  const srcLabel = choices.find((x) => x.value === filters.src)?.label ?? "All";
+  const boardLabelText = boardAll
+    ? "All"
+    : (BOARD_LABELS[filters.board[0]] ?? filters.board[0]) + (filters.board.length > 1 ? ` +${filters.board.length - 1}` : "");
 
   // Each filter group, shown either in its own dropdown (wider screens) or
   // stacked in one Filters sheet (phones, where a row of buttons overflowed).
+  const boardGroup = (
+    <>
+      <span className={groupLabel}>Board</span>
+      <div className="flex flex-wrap gap-1.5">
+        <Chip active={boardAll} onClick={() => patch({ board: ["all"] })}>
+          All
+        </Chip>
+        {Object.entries(BOARD_LABELS).map(([value, label]) => (
+          <Chip key={value} active={!boardAll && filters.board.includes(value)} onClick={() => toggleBoard(value)}>
+            {label}
+          </Chip>
+        ))}
+        <Chip active={filters.ready} onClick={() => patch({ ready: !filters.ready })} title="Only jobs autopilot can apply to">
+          Autopilot only
+        </Chip>
+      </div>
+    </>
+  );
   const srcGroup = config.sources.length > 0 && (
     <>
       <span className={groupLabel}>Source</span>
       <div className="flex flex-wrap gap-1.5">
+        <Chip active={srcAll} onClick={() => patch({ src: ["all"] })}>
+          All
+        </Chip>
         {choices.map((x) => (
-          <Chip key={x.value} active={filters.src === x.value} onClick={() => patch({ src: x.value })}>
+          <Chip key={x.value} active={!srcAll && filters.src.includes(x.value)} onClick={() => toggleSrc(x.value)}>
             {x.label}
           </Chip>
         ))}
@@ -541,6 +657,7 @@ function FilterBar({
           hide red-flagged
         </Chip>
       </div>
+      {srcGroup}
       <span className={groupLabel}>Company</span>
       <select
         value={filters.company}
@@ -595,7 +712,7 @@ function FilterBar({
         </div>
         {narrow && (
           <Dropdown label={changedCount ? `Filters · ${changedCount}` : "Filters"} active={anyActive} tall>
-            {srcGroup}
+            {boardGroup}
             {locGroup}
             {postedGroup}
             {yoursGroup}
@@ -608,11 +725,9 @@ function FilterBar({
 
       {!narrow && (
         <div className="flex flex-wrap items-center gap-2">
-          {srcGroup && (
-            <Dropdown label={`Source: ${srcLabel}`} active={srcActive}>
-              {srcGroup}
-            </Dropdown>
-          )}
+          <Dropdown label={`Board: ${boardLabelText}${filters.ready ? " +autopilot" : ""}`} active={boardActive}>
+            {boardGroup}
+          </Dropdown>
           <Dropdown label={locActive ? `Location: ${filters.loc}` : "Location"} active={locActive}>
             {locGroup}
           </Dropdown>
@@ -644,6 +759,7 @@ interface RowActions {
   onToggle: (job: Job) => void;
   onNavigate: Navigate;
   onCopied: (message: string) => void;
+  onChanged: () => void;
   sources: SourceInfo[];
 }
 
@@ -667,6 +783,28 @@ function JobList({
   );
 }
 
+// One pill for where a job stands: autopilot state first, then the run.
+function JobStatusPill({ job }: { job: Job }) {
+  const base =
+    "inline-flex h-[20px] shrink-0 items-center whitespace-nowrap rounded border px-1.5 text-[11px] font-semibold tracking-tight ";
+  if (job.autoapply === "applied") return <span className={base + "border-good/35 bg-good-soft text-good-ink"}>Applied</span>;
+  if (job.autoapply === "pending")
+    return <span className={base + "border-accent/40 bg-accent-soft text-accent-ink"}>Sent to autopilot</span>;
+  if (job.autoapply === "held_up")
+    return (
+      <span className={base + "max-w-[180px] truncate border-warn/30 bg-warn-soft text-warn-ink"} title={`Held: ${job.autoapply_step ?? ""}`}>
+        Held{job.autoapply_step ? `: ${job.autoapply_step}` : ""}
+      </span>
+    );
+  if (job.run?.status === "done")
+    return (
+      <span className={base + "border-good/35 bg-good-soft text-good-ink"}>
+        Ready{job.run.fit !== null ? ` · fit ${job.run.fit}/10` : ""}
+      </span>
+    );
+  return job.run ? <RunStatusPill status={job.run.status} fit={job.run.fit} /> : null;
+}
+
 function JobRow({
   job,
   narrow,
@@ -677,9 +815,12 @@ function JobRow({
   onToggle,
   onNavigate,
   onCopied,
+  onChanged,
   sources,
 }: { job: Job; narrow: boolean } & RowActions) {
-  const hints = sources.find((s) => s.key === job.source)?.hints ?? {};
+  const sourceInfo = sources.find((s) => s.key === job.source);
+  const hints = sourceInfo?.hints ?? {};
+  const sourceAutopilot = !!sourceInfo?.autopilot;
   const refLabel = hints.ref_label ?? "reference";
   const key = jobKey(job);
   const busy = applying.has(key);
@@ -704,7 +845,7 @@ function JobRow({
   const signal = job.run ? (
     <>
       {wideDue}
-      <RunStatusPill status={job.run.status} fit={job.run.fit} />
+      <JobStatusPill job={job} />
     </>
   ) : (
     <>
@@ -778,12 +919,31 @@ function JobRow({
                 },
               }]
             : []),
+          ...(job.source && sourceAutopilot && job.run && job.autoapply !== "pending" && job.autoapply !== "applied"
+          && job.user_status !== "applied" && job.user_status !== "ignored"
+          && job.autoapply_step !== "submit-unconfirmed"
+            ? [{
+                label: "Apply with autopilot",
+                onSelect: () => {
+                  api.requestAutopilot(job.source!, job.job_id).then(
+                    () => {
+                      onCopied("Autopilot will apply when the documents are ready.");
+                      onChanged();
+                    },
+                    () => onCopied("Couldn't ask autopilot to apply."),
+                  );
+                },
+              }]
+            : []),
           ...(job.source && job.autoapply === "pending"
             ? [{
                 label: "Stop autopilot for this job",
                 onSelect: () => {
                   api.stopAutoapply(job.source!, job.job_id).then(
-                    () => onCopied(["Autopilot stopped.", hints.resend].filter(Boolean).join(" ")),
+                    () => {
+                      onCopied(["Autopilot stopped.", hints.resend].filter(Boolean).join(" "));
+                      onChanged();
+                    },
                     () => onCopied("Couldn't stop autopilot for this job."),
                   );
                 },
@@ -796,7 +956,7 @@ function JobRow({
     </>
   );
 
-  const jobUrl = safeHttpUrl(job.url);
+  const jobUrl = safeHttpUrl(job.apply_url) ?? safeHttpUrl(job.url);
 
   return (
     <div
@@ -826,7 +986,7 @@ function JobRow({
               href={jobUrl}
               target="_blank"
               rel="noopener noreferrer"
-              title={job.title}
+              title={job.apply_url ? `${job.title} (open apply page)` : job.title}
               className="truncate text-[14px] font-medium text-ink hover:text-accent-ink hover:underline"
             >
               {job.title}
@@ -843,6 +1003,8 @@ function JobRow({
             {job.company_name}
             {job.location ? ` · ${job.location}` : ""}
           </span>
+          {/* Phones: the board sits here, where it always fits. */}
+          {narrow && <BoardBadge board={job.board} ready={job.autopilot_ready} />}
           {narrow && dueChip}
         </span>
         {narrow && (
@@ -860,7 +1022,10 @@ function JobRow({
       {!narrow && (
         <>
           <span className="flex max-w-[220px] shrink-0 items-center gap-1 overflow-hidden">{signal}</span>
-          <span className="w-12 shrink-0 text-right">{age}</span>
+          <span className="flex shrink-0 items-center justify-end gap-2">
+            <BoardBadge board={job.board} ready={job.autopilot_ready} />
+            {age}
+          </span>
           {actions}
         </>
       )}

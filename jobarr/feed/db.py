@@ -45,6 +45,7 @@ def connect(db_path: str) -> sqlite3.Connection:
     # WAL lets a second process (e.g. the Jobarr dashboard) read while the
     # poller writes. Backward compatible; a no-op for :memory: databases.
     conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
     conn.executescript(SCHEMA)
     conn.commit()
     return conn

@@ -1030,6 +1030,25 @@ def test_runs_list_shows_autopilot_attention(client_with_demo, cfg):
     assert att[0]["run_id"] == run["id"] and att[0]["ref"] == f"REF-{JID}"
 
 
+def test_runs_list_shows_autopilot_queued(client_with_demo, cfg):
+    from jobarr.autopilot import set_held_up
+    from tests.test_autopilot import JID, SRC, _ready
+    assert client_with_demo.get("/api/runs").get_json()["autopilot_queued"] == []
+    conn = runs.connect(cfg.runs.runs_db)
+    try:
+        run = _ready(cfg, conn)
+        got = client_with_demo.get("/api/runs").get_json()["autopilot_queued"]
+        assert [(q["source"], q["job_id"], q["run_id"], q["state"], q["ref"]) for q in got] == [
+            (SRC, JID, run["id"], "queued", f"REF-{JID}")]
+        assert got[0]["title"] == "Data Intern" and got[0]["label"] == "Ready · queued"
+        assert "url" in got[0] and "retry_at" in got[0]
+        # once held up it moves to autopilot_attention
+        set_held_up(conn, SRC, JID, "press Submit Application yourself", None)
+    finally:
+        conn.close()
+    assert client_with_demo.get("/api/runs").get_json()["autopilot_queued"] == []
+
+
 def test_runs_page_lists_warning_hold_as_held_up(client_with_demo, cfg):
     from tests.test_autopilot import JID, SRC, _ready
     conn = runs.connect(cfg.runs.runs_db)
@@ -1062,3 +1081,22 @@ def test_list_searches_runs(logged_in, cfg):
     run = _make_run(cfg)
     assert [r["id"] for r in logged_in.get("/api/runs?q=acme").get_json()["runs"]] == [run["id"]]
     assert logged_in.get("/api/runs?q=initech").get_json()["runs"] == []
+
+
+def test_runs_list_and_detail_expose_autopilot_progress(client_with_demo, cfg):
+    from jobarr import autopilot
+    from tests.test_autopilot import JID, SRC, _ready
+    conn = runs.connect(cfg.runs.runs_db)
+    try:
+        run = _ready(cfg, conn)
+        got = client_with_demo.get("/api/runs").get_json()["autopilot_queued"]
+        assert got[0]["progress"] is None
+        assert client_with_demo.get(f"/api/runs/{run['id']}").get_json()["run"]["autoapply_progress"] is None
+        assert autopilot.set_progress(conn, SRC, JID, "fill", "Filled 14 of 19 fields")
+    finally:
+        conn.close()
+    got = client_with_demo.get("/api/runs").get_json()["autopilot_queued"]
+    p = got[0]["progress"]
+    assert (p["step"], p["detail"]) == ("fill", "Filled 14 of 19 fields") and p["at"]
+    det = client_with_demo.get(f"/api/runs/{run['id']}").get_json()["run"]["autoapply_progress"]
+    assert det == p

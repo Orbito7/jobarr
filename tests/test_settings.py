@@ -45,7 +45,8 @@ def test_config_default(cfg):
 
 def test_api_get_put(client):
     assert client.get("/api/settings").get_json() == {
-        "ok": True, "tailor_at_once": 2, "footer_default": False, "feed_enabled": True}
+        "ok": True, "tailor_at_once": 2, "footer_default": False, "feed_enabled": True,
+        "autopilot_submit_when_ready": "visible", "autopilot_daily_limit": 25}
     r = client.put("/api/settings", json={"tailor_at_once": 3})
     assert r.status_code == 200 and r.get_json()["tailor_at_once"] == 3
     assert client.get("/api/settings").get_json()["tailor_at_once"] == 3

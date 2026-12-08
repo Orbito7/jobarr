@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hmac
 import importlib
+import inspect
 import json
 import logging
 import sqlite3
@@ -24,7 +25,7 @@ from datetime import date, datetime, timezone
 
 from flask import Blueprint, jsonify, request, send_file
 
-from . import autopilot, env, followups, plugin_api, plugins, profile, run_queue, runs
+from . import autopilot, env, followups, freetext, plugin_api, plugins, profile, run_queue, runs, settings
 from .api_autopilot import requeue_response
 from .config import Config
 from .jobstate import job_state, run_pdfs
@@ -133,6 +134,23 @@ def _download_name(cfg: Config, conn, loaded, stored, which: str) -> str:
     return f"{prefix or profile.doc_prefix(conn)}{word}{stem}.pdf"
 
 
+def _ingest_for(loaded):
+    """The `ingest` of the plug-in itself, else of its companion."""
+    fn = getattr(loaded.plugin, "ingest", None)
+    if not callable(fn) and loaded.companion is not None:
+        fn = getattr(loaded.companion.plugin, "ingest", None)
+    return fn
+
+
+def _takes_source(fn) -> bool:
+    """Whether `fn` accepts a `source` keyword (a companion serves several built-in sources)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "source" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def _mount_web(bp: Blueprint, reg) -> None:
     """Each loaded adapter's `web.blueprint(core)` at /<key>/x. An adapter with no `web`
     module has no routes; one whose `web` fails stays loaded, with the reason in errors."""
@@ -190,8 +208,15 @@ def create_extension_api(cfg: Config, reg=None) -> Blueprint:
 
     @bp.get("/ping")
     def ping():
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            ap = {"submit_when_ready": settings.get_submit_mode(conn),
+                  "daily_limit": settings.get_daily_limit(conn)}
+        finally:
+            conn.close()
         return jsonify({"ok": True, "api": API_VERSION,
-                        "sources": [x.key for x in reg.extension_sources()]})
+                        "sources": [x.key for x in reg.extension_sources()],
+                        "autopilot_settings": ap})
 
     # ------------------------------------------------------------ source-scoped
     @bp.post("/<source>/postings")
@@ -201,13 +226,15 @@ def create_extension_api(cfg: Config, reg=None) -> Blueprint:
             return _no_adapter(source)
         if not plugins.is_extension(loaded):
             return _no_extension(loaded)
-        if not plugins.enabled(cfg, source):
+        if not plugins.enabled(cfg, source, loaded):
             return _err(f"{loaded.label} is turned off in Jobarr's Settings. "
                         "Turn it on, then send the posting again.", 409)
         if (request.content_length or 0) > MAX_BODY + 4096:
             return _err("Posting is too large.", 413)
         try:
-            job = loaded.plugin.ingest(request.get_json(silent=True))
+            payload = request.get_json(silent=True)
+            ingest = _ingest_for(loaded)
+            job = ingest(payload, source=source) if _takes_source(ingest) else ingest(payload)
         except plugins.PluginError as e:
             return _err(str(e), e.status)
         except Exception as e:  # noqa: BLE001 - an adapter bug is a reply, not a crash
@@ -304,6 +331,22 @@ def create_extension_api(cfg: Config, reg=None) -> Blueprint:
             conn.close()
         return jsonify({"ok": True, "jobs": out})
 
+    @bp.get("/<source>/answers/<job_id>")
+    def job_answers(source: str, job_id: str):
+        """The application answers of the job's newest finished run, for the extension to
+        paste into the form: answered questions only (needs_user and empty ones left out)."""
+        refused = _refuse(source)
+        if refused is not None:
+            return refused
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            items = freetext.latest_for_job(conn, cfg.runs.runs_dir, source, job_id)
+        finally:
+            conn.close()
+        return jsonify({"ok": True, "answers": [
+            {"question": i["question"], "answer": i["answer"]}
+            for i in items if not i["needs_user"] and i["answer"].strip()]})
+
     @bp.get("/<source>/queue")
     def autopilot_queue(source: str):
         refused = _refuse(source)
@@ -318,6 +361,57 @@ def create_extension_api(cfg: Config, reg=None) -> Blueprint:
         finally:
             conn.close()
         return jsonify({"ok": True, **view})
+
+    @bp.post("/<source>/queue/<job_id>/claim")
+    def autopilot_claim(source: str, job_id: str):
+        """Just before Submit: atomically claims a pending job (held up, "submit unconfirmed"),
+        so a second client or profile can't submit it too. 409 with the reason when refused."""
+        refused = _refuse(source)
+        if refused is not None:
+            return refused
+        body = request.get_json(silent=True)
+        body = body if isinstance(body, dict) else {}
+        run_id, stamp = body.get("run_id"), body.get("requested_at")
+        if not isinstance(run_id, int) or isinstance(run_id, bool) \
+                or not isinstance(stamp, str) or not stamp:
+            return _err("Bad request.", 400)
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            ok, reason = autopilot.claim(conn, cfg, source, job_id, run_id, stamp, reg)
+        finally:
+            conn.close()
+        log_action(cfg.log_path, "ext_autopilot",
+                   f"{source}/{job_id} claim {'ok' if ok else 'refused: ' + reason}")
+        if not ok:
+            return _err(reason, 409)
+        return jsonify({"ok": True, "source": source, "job_id": job_id, "run_id": run_id})
+
+    @bp.post("/<source>/queue/<job_id>/progress")
+    def autopilot_progress(source: str, job_id: str):
+        """Live progress while the extension applies: `{"step": str, "detail": str}`. Cheap,
+        idempotent, no event row. 404 unknown job, 409 when the job isn't pending or claimed."""
+        refused = _refuse(source)
+        if refused is not None:
+            return refused
+        body = request.get_json(silent=True)
+        body = body if isinstance(body, dict) else {}
+        step, detail = body.get("step"), body.get("detail", "")
+        if not isinstance(step, str) or not step.strip() \
+                or len(step) > autopilot.MAX_PROGRESS_STEP \
+                or not isinstance(detail, str) or len(detail) > autopilot.MAX_PROGRESS_DETAIL:
+            return _err("Bad request.", 400)
+        if plugin_api.get_job(cfg, source, job_id) is None:
+            return _err("Not found.", 404)
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            row = autopilot.get_row(conn, source, job_id)
+            if row is None:
+                return _err("Not found.", 404)
+            if not autopilot.set_progress(conn, source, job_id, step, detail):
+                return _err("Autopilot is not applying this job.", 409)
+        finally:
+            conn.close()
+        return jsonify({"ok": True})
 
     @bp.post("/<source>/queue/<job_id>/requeue")
     def autopilot_requeue(source: str, job_id: str):
@@ -359,6 +453,9 @@ def create_extension_api(cfg: Config, reg=None) -> Blueprint:
                 or (stamp is not None and not isinstance(stamp, str)) \
                 or (step is not None and (not isinstance(step, str) or len(step) > 40)):
             return _err("Bad request.", 400)
+        questions = autopilot.clean_questions(body.get("questions"))
+        if questions is None:
+            return _err("Bad request.", 400)
         if result == "handed_off":  # extension 0.1.x: the same as held up
             result = "held_up"
         ids = {"job_id": job_id, "posting_id": job_id}
@@ -382,7 +479,7 @@ def create_extension_api(cfg: Config, reg=None) -> Blueprint:
             elif result == "failed":
                 autopilot.set_failed(conn, source, job_id, error or "stopped", final=final)
             elif result == "held_up":
-                autopilot.set_held_up(conn, source, job_id, error or "held up", step)
+                autopilot.set_held_up(conn, source, job_id, error or "held up", step, questions)
             else:
                 autopilot.set_cancelled(conn, source, job_id)
             row = autopilot.get_row(conn, source, job_id)

@@ -11,6 +11,7 @@ import type {
   JobRef,
   SavedResponse,
   RunDetailResponse,
+  ApplicationAnswer,
   RunLogResponse,
   RunsResponse,
   SessionInfo,
@@ -18,6 +19,7 @@ import type {
   JobsResponse,
   MemoryFact,
   MemoryResponse,
+  MemoryTidyStatus,
   IntakeResponse,
   UserStatus,
   Application,
@@ -80,7 +82,13 @@ function buildJobsQuery(f: JobFilters): string {
   p.set("use_filters", f.use_filters ? "1" : "0");
   if (f.hide_red) p.set("hide_red", "1");
   for (const v of f.us) p.append("us", v);
-  if (f.src !== "all") p.set("src", f.src);
+  if (!f.src.includes("all")) {
+    for (const v of f.src) p.append("src", v);
+  }
+  if (!f.board.includes("all")) {
+    for (const v of f.board) p.append("board", v);
+  }
+  if (f.ready) p.set("ready", "1");
   return p.toString();
 }
 
@@ -95,6 +103,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ ats, company, job_id, value }),
     }),
+
+  requestAutopilot: (source: string, jobId: string) =>
+    request<{ ok: boolean; source: string; job_id: string; requested_at: string }>(
+      `/api/autopilot/${encodeURIComponent(source)}/${encodeURIComponent(jobId)}/request`,
+      { method: "POST" },
+    ),
 
   stopAutoapply: (source: string, jobId: string) =>
     request<{ ok: boolean; status: string }>(
@@ -264,6 +278,13 @@ export const api = {
   memoryArchive: (id: number) =>
     request<{ ok: boolean }>(`/api/memory/${id}`, { method: "DELETE" }),
 
+  memoryTidy: (signal?: AbortSignal) => request<MemoryTidyStatus>("/api/memory/tidy", { signal }),
+
+  memoryTidyNow: () => request<MemoryTidyStatus>("/api/memory/tidy", { method: "POST" }),
+
+  memoryTidyUndo: (id: number) =>
+    request<MemoryTidyStatus>(`/api/memory/tidy/${id}/undo`, { method: "POST" }),
+
   memoryRestore: (id: number) =>
     request<{ ok: boolean; fact: MemoryFact }>(`/api/memory/${id}/restore`, { method: "POST" }),
 
@@ -317,6 +338,15 @@ export const api = {
 
   warningsOk: (id: number) =>
     request<{ ok: boolean }>(`/api/runs/${id}/warnings-ok`, { method: "POST" }),
+
+  applicationAnswers: (id: number, signal?: AbortSignal) =>
+    request<{ ok: boolean; answers: ApplicationAnswer[] }>(`/api/runs/${id}/application-answers`, { signal }),
+
+  saveApplicationAnswer: (id: number, question: string, answer: string) =>
+    request<{ ok: boolean; answers: ApplicationAnswer[] }>(`/api/runs/${id}/application-answers`, {
+      method: "PUT",
+      body: JSON.stringify({ answers: [{ question, answer }] }),
+    }),
 
   rerun: (id: number) =>
     request<CreateRunResponse>(`/api/runs/${id}/rerun`, { method: "POST" }),
