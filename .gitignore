@@ -38,3 +38,8 @@ feed/*.db*
 
 # Add-ons are cloned here and are never part of this repo.
 adapters/
+
+# A copy of a private word list must never be committed.
+private-words.txt
+extra-words.txt
+portal-words.txt

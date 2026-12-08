@@ -14,7 +14,9 @@ check. It also runs the tests of any add-on present in
 `adapters/`. It must end with `verify: all green`.
 
 `.venv/bin/python scripts/check_public.py` checks the tree for personal and
-private words. It must print `public check: clean`.
+private words. It must print `public check: clean`. Set `JOBARR_CREDIT_NAME` for the
+credit lines. For a pre-push hook add `--check-commits <range>` (see the script's
+docstring).
 
 ## Map
 
