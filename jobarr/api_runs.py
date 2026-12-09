@@ -51,6 +51,17 @@ def create_runs_api(cfg: Config) -> Blueprint:
         except (ResultError, ValueError):
             return None, True
 
+    def tracked(auto_rows: dict, row: dict) -> bool:
+        """Autopilot is actively working this run's job (Sent or held up, not applied or
+        ignored): its runs stay on the page until autopilot is stopped."""
+        if not row.get("job_ats") or not row.get("job_id"):
+            return False
+        auto = auto_rows.get((row["job_ats"], row["job_id"]))
+        if auto is None or auto["status"] not in ("pending", "held_up"):
+            return False
+        job = plugin_api.get_job(cfg, row["job_ats"], row["job_id"])
+        return job is None or job.get("user_status") not in ("applied", "ignored")
+
     def run_dict(row: dict) -> dict:
         d = dict(row)
         raw = d.pop("answers_json", None)
@@ -267,6 +278,8 @@ def create_runs_api(cfg: Config) -> Blueprint:
             worker = {**runs.get_worker_state(conn),
                       "concurrency": settings.get_concurrency(conn, cfg.runs.concurrency)}
             reg = plugins.current()
+            auto_rows = autopilot.rows(conn)
+            tracked_ids = {r["id"] for r in rows if r["status"] in runs.ARCHIVABLE and tracked(auto_rows, r)}
             # jobs whose ready run waits for answers (autopilot won't apply them until then)
             # (the removed view is just the removed runs: no board lists)
             needs = [] if removed else autopilot.needs_answers(cfg, conn, registry=reg)
@@ -284,7 +297,8 @@ def create_runs_api(cfg: Config) -> Blueprint:
         why = history.reasons(cfg.db_path, rows)
         urls = posting_links.run_urls(cfg, rows)
         return jsonify({"runs": [{**run_dict(r), "history": why[r["id"]],
-                                  "posting_url": urls[r["id"]]} for r in rows],
+                                  "posting_url": urls[r["id"]],
+                                  "autopilot_tracked": r["id"] in tracked_ids} for r in rows],
                         "has_more": has_more, "worker": worker,
                         "needs_answers": needs, "autopilot_queued": queued,
                         "autopilot_attention": attention,
@@ -322,7 +336,13 @@ def create_runs_api(cfg: Config) -> Blueprint:
                "user_status": (job.get("user_status") or "") if job else None, "autoapply": None,
                "autoapply_step": None, "autoapply_state": None, "autoapply_label": None,
                "autoapply_retry_at": None, "applied_at": None, "held_questions": [],
-               "autoapply_progress": None}
+               "autoapply_progress": None, "autopilot_tracked": False}
+        if row.get("job_ats") and row.get("job_id") and row["status"] in runs.ARCHIVABLE:
+            conn = runs.connect(cfg.runs.runs_db)
+            try:
+                out["autopilot_tracked"] = tracked(autopilot.rows(conn), row)
+            finally:
+                conn.close()
         if job is not None and plugins.is_apply(loaded):
             conn = runs.connect(cfg.runs.runs_db)
             try:
@@ -657,8 +677,8 @@ def create_runs_api(cfg: Config) -> Blueprint:
                 return _err("A finished run holds your resume and cover letter, so it can't be "
                             "removed from Runs.", 409)
             if row["job_ats"] and row["job_id"]:
-                if autopilot.get_row(conn, row["job_ats"], row["job_id"]) is not None:
-                    return _err("Autopilot is tracking this job, so its runs stay on the page.", 409)
+                if tracked(autopilot.rows(conn), row):
+                    return _err("Stop autopilot for this job first, then remove this run.", 409)
                 if row["status"] == "skipped" and conn.execute(
                         "SELECT 1 FROM runs WHERE job_ats=? AND job_company=? AND job_id=?"
                         " AND status='done' AND archived_at IS NULL AND id<?",

@@ -12,11 +12,14 @@ No write path, filter decision, logging, or safety guarantee changed.
 
 from __future__ import annotations
 
+import contextlib
+import copy
+import os
 from typing import Any, Optional
 
 from flask import Blueprint, current_app, jsonify, request
 
-from jobarr.feed.filters import Filters, apply as apply_filters, load_filters
+from jobarr.feed.filters import Filters, apply as apply_filters, load_filters as _load_filters
 
 from . import autopilot, badges as badges_mod, boards as boards_mod, feedlink, plugins
 from . import applications as apps_mod, db, intake as intake_mod, profile as profile_mod, runs as runs_mod
@@ -42,19 +45,50 @@ def _row_to_dict(row: Any) -> dict:
     return d
 
 
-def _latest_runs(cfg: Config) -> dict:
+_FILTERS_CACHE: dict = {}
+
+
+def load_filters(path):  # noqa: F811 - cached by mtime; callers get their own copy to edit
+    """filters.yml, read again only when the file changed (the Jobs list asks on every poll)."""
+    try:
+        st = os.stat(path)
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return _load_filters(path)
+    hit = _FILTERS_CACHE.get(str(path))
+    if hit is None or hit[0] != stamp:
+        hit = (stamp, _load_filters(path))  # a bad file raises and is not cached
+        _FILTERS_CACHE[str(path)] = hit
+    return copy.deepcopy(hit[1])
+
+
+@contextlib.contextmanager
+def _runs_conn(cfg: Config, conn: Any = None):
+    """The runs DB connection a request already has, or a new one (None when the file is
+    missing or unreadable). Only a connection opened here is closed here."""
+    if conn is not None:
+        yield conn
+        return
+    if not os.path.isfile(cfg.runs.runs_db):
+        yield None
+        return
+    try:
+        own = runs_mod.connect(cfg.runs.runs_db)
+    except Exception:  # noqa: BLE001 - annotation is best-effort
+        yield None
+        return
+    try:
+        yield own
+    finally:
+        own.close()
+
+
+def _latest_runs(cfg: Config, conn: Any = None) -> dict:
     """runs.latest_by_job, or {} when jobhub.db is missing or unreadable so the
     jobs list never breaks over run annotations."""
-    import os.path
-
-    if not os.path.isfile(cfg.runs.runs_db):
-        return {}
     try:
-        conn = runs_mod.connect(cfg.runs.runs_db)
-        try:
-            return feedlink.fold_latest(conn, runs_mod.latest_by_job(conn))
-        finally:
-            conn.close()
+        with _runs_conn(cfg, conn) as rc:
+            return feedlink.fold_latest(rc, runs_mod.latest_by_job(rc)) if rc is not None else {}
     except Exception:  # noqa: BLE001 - annotation is best-effort
         return {}
 
@@ -85,20 +119,15 @@ def _board_info(r: Any, loaded: Any, link: Optional[str], reg) -> tuple[str, boo
     return board, ready
 
 
-def _feed_links(cfg: Config) -> dict:
+def _feed_links(cfg: Config, conn: Any = None) -> dict:
     """{feed job key: board job key} for each active feed link, or {} when the runs DB is
     missing or unreadable."""
-    import os.path
-
-    if not os.path.isfile(cfg.runs.runs_db):
-        return {}
     try:
-        conn = runs_mod.connect(cfg.runs.runs_db)
-        try:
-            feedlink.ensure_table(conn)
-            rows = conn.execute("SELECT * FROM feed_links WHERE undone_at IS NULL").fetchall()
-        finally:
-            conn.close()
+        with _runs_conn(cfg, conn) as rc:
+            if rc is None:
+                return {}
+            feedlink.ensure_table(rc)
+            rows = rc.execute("SELECT * FROM feed_links WHERE undone_at IS NULL").fetchall()
     except Exception:  # noqa: BLE001 - annotation is best-effort
         return {}
     return dict(feedlink.keys_of(dict(x)) for x in rows)
@@ -136,20 +165,17 @@ def _job_out(r: Any, b: Any, latest: dict, auto: dict, reg, steps: Optional[dict
     return d
 
 
-def _autoapply_statuses(cfg: Config, reg) -> tuple[dict, dict]:
+def _autoapply_statuses(cfg: Config, reg, conn: Any = None) -> tuple[dict, dict]:
     """({source: {job_id: autopilot status}}, {source: {job_id: held step}}) for each loaded
     adapter, or ({}, {}) when the runs DB is missing or unreadable."""
-    import os.path
-
     keys = [x.key for x in reg.extension_sources()]
-    if not keys or not os.path.isfile(cfg.runs.runs_db):
+    if not keys:
         return {}, {}
     try:
-        conn = runs_mod.connect(cfg.runs.runs_db)
-        try:
-            rows = {k: autopilot.rows_for(conn, k) for k in keys}
-        finally:
-            conn.close()
+        with _runs_conn(cfg, conn) as rc:
+            if rc is None:
+                return {}, {}
+            rows = {k: autopilot.rows_for(rc, k) for k in keys}
     except Exception:  # noqa: BLE001 - annotation is best-effort
         return {}, {}
     return ({k: {j: r["status"] for j, r in v.items()} for k, v in rows.items()},
@@ -158,11 +184,12 @@ def _autoapply_statuses(cfg: Config, reg) -> tuple[dict, dict]:
 
 def _saved_rows(cfg: Config, conn: Any) -> list[dict]:
     """Starred jobs with no queued/running/done run; needs-description first."""
-    latest = _latest_runs(cfg)
     fy = load_filters(cfg.filters_path)
     reg = _registry()
-    auto, steps = _autoapply_statuses(cfg, reg)
-    links = _feed_links(cfg)
+    with _runs_conn(cfg) as rc:  # one connection for the three annotations
+        latest = _latest_runs(cfg, rc)
+        auto, steps = _autoapply_statuses(cfg, reg, rc)
+        links = _feed_links(cfg, rc)
     out = []
     twins = set(links.values())
     for r in db.get_interested_jobs(conn):
@@ -255,6 +282,7 @@ def create_api(cfg: Config) -> Blueprint:
     @bp.get("/jobs")
     def jobs():
         conn = db.read_conn(cfg.db_path)
+        stack = contextlib.ExitStack()
         try:
             # --- read UI filter state (identical to the original route) ---
             status = request.args.get("status", cfg.jobs_page.default_status)
@@ -308,7 +336,8 @@ def create_api(cfg: Config) -> Blueprint:
             if off:
                 base_rows = [r for r in base_rows if r["ats"] not in off]
             # the board's copy of a feed job sent to autopilot shows as the feed job
-            links = _feed_links(cfg)
+            rc = stack.enter_context(_runs_conn(cfg))  # one runs connection for the request
+            links = _feed_links(cfg, rc)
             twins = set(links.values())
             base_rows = [r for r in base_rows if (r["ats"], r["company"], r["job_id"]) not in twins]
             total = len(base_rows)
@@ -364,8 +393,8 @@ def create_api(cfg: Config) -> Blueprint:
             # --- annotate with badges (read-only) + optional hide_red ---
             out = []
             red_count = 0
-            latest = _latest_runs(cfg)
-            auto, steps = _autoapply_statuses(cfg, reg)
+            latest = _latest_runs(cfg, rc)
+            auto, steps = _autoapply_statuses(cfg, reg, rc)
             for r in rows:
                 b = badges_mod.compute(r, fy_badges)
                 if b.red_flags:
@@ -376,6 +405,7 @@ def create_api(cfg: Config) -> Blueprint:
 
             companies = db.distinct_company_names(conn)
         finally:
+            stack.close()
             conn.close()
 
         return jsonify({

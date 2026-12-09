@@ -1125,6 +1125,27 @@ def test_put_description_keeps_header_and_old_text(logged_in, cfg):
     assert prev.read_text(encoding="utf-8").endswith("\n\nJD\n")
 
 
+def test_description_edit_and_undo_follow_the_saved_jd_copy(logged_in, cfg):
+    run = _make_run(cfg, "failed", job=ACME)
+    saved = Path(cfg.repo_path) / run["out_folder"] / "jd.txt"
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text("JD\n", encoding="utf-8")
+    url = f"/api/runs/{run['id']}/description"
+    assert logged_in.put(url, json={"text": "Edited"}).status_code == 200
+    assert saved.read_text(encoding="utf-8") == "Edited\n"
+    assert Path(str(saved) + ".prev").read_text(encoding="utf-8") == "JD\n"
+    assert logged_in.post(url + "/undo").status_code == 200
+    assert saved.read_text(encoding="utf-8") == "JD\n"
+    assert logged_in.post(url + "/undo").status_code == 200  # undo is undoable
+    assert saved.read_text(encoding="utf-8") == "Edited\n"
+
+
+def test_description_edit_does_not_create_a_missing_saved_copy(logged_in, cfg):
+    run = _make_run(cfg, "failed", job=ACME)
+    assert logged_in.put(f"/api/runs/{run['id']}/description", json={"text": "Edited"}).status_code == 200
+    assert not (Path(cfg.repo_path) / run["out_folder"] / "jd.txt").exists()
+
+
 def test_put_description_updates_the_jobs_pasted_cache(logged_in, cfg):
     from jobarr import jd
     run = _make_run(cfg, "failed", job=ACME)
@@ -1307,10 +1328,41 @@ def test_archive_refused_when_autopilot_tracks_the_job(logged_in, cfg):
     finally:
         conn.close()
     res = logged_in.post(f"/api/runs/{run['id']}/archive")
-    assert res.status_code == 409 and "Autopilot" in res.get_json()["error"]
+    assert res.status_code == 409 and "Stop autopilot for this job first" in res.get_json()["error"]
+    listed = logged_in.get("/api/runs").get_json()["runs"]
+    assert [r["autopilot_tracked"] for r in listed if r["id"] == run["id"]] == [True]
+    assert logged_in.get(f"/api/runs/{run['id']}").get_json()["run"]["autopilot_tracked"] is True
+
+
+def test_archive_allowed_once_autopilot_gave_up_on_the_job(logged_in, cfg):
+    from jobarr import autopilot
+    run = _make_run(cfg, "failed", job=ACME)
+    conn = runs.connect(cfg.runs.runs_db)
+    try:
+        autopilot.ensure_table(conn)
+        conn.execute("INSERT INTO autopilot (source, job_id, status, requested_at, updated_at)"
+                     " VALUES ('greenhouse', '1', 'cancelled', 'x', 'x')")
+    finally:
+        conn.close()
+    listed = logged_in.get("/api/runs").get_json()["runs"]
+    assert [r["autopilot_tracked"] for r in listed if r["id"] == run["id"]] == [False]
+    assert logged_in.post(f"/api/runs/{run['id']}/archive").status_code == 200
 
 
 def test_archive_skip_refused_when_an_earlier_run_is_ready(logged_in, cfg):
     _make_run(cfg, "done", job=ACME)
     skipped = _make_run(cfg, "skipped", job=ACME)
     assert logged_in.post(f"/api/runs/{skipped['id']}/archive").status_code == 409
+
+
+def test_load_filters_is_cached_by_mtime_and_returns_copies(tmp_path):
+    import os
+    from jobarr import api
+    f = tmp_path / "filters.yml"
+    f.write_text("include_title: [python]\n")
+    first = api.load_filters(f)
+    first.include_title.append("mutated")
+    assert api.load_filters(f).include_title == ["python"]
+    f.write_text("include_title: [rust, go]\n")
+    os.utime(f, (1, 1))  # a new mtime is a new read
+    assert api.load_filters(f).include_title == ["rust", "go"]
