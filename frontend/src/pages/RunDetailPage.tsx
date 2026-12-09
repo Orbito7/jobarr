@@ -2,11 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import type { AppConfig, RunDetailResponse } from "../lib/types";
 import { api, ApiError, runFileUrl } from "../lib/api";
 import type { Navigate } from "../lib/router";
-import { Loading, ErrorState, Notice, CopyButton } from "../components/ui";
+import { Loading, ErrorState, Notice, CopyButton, UndoToast, quietBtn } from "../components/ui";
 import { RunStatusPill } from "../components/RunStatusPill";
 import { Blocks, parseSections } from "../components/Markdown";
 import { ChevronLeft, FileDoc } from "../components/icons";
 import { safeHttpUrl } from "../lib/format";
+import { bumpCounts } from "../lib/useCounts";
 import { PROGRESS_POLL_MS } from "../lib/progress";
 import { NextCard } from "../components/RunNextCard";
 import { RunJdEditor } from "../components/RunJdEditor";
@@ -192,6 +193,29 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
           : { text: "Something went wrong.", tone: "error" },
       );
       return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const [toast, setToast] = useState<{ text: string; undo?: boolean } | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  async function setRemoved(remove: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await (remove ? api.archiveRun(id) : api.unarchiveRun(id));
+      bumpCounts();
+      setToast(remove ? { text: "Removed from Runs.", undo: true } : { text: "Back in Runs." });
+      await load();
+    } catch (e) {
+      setNotice({ text: e instanceof ApiError ? e.message : "Something went wrong.", tone: "error" });
     } finally {
       setBusy(false);
     }
@@ -519,6 +543,11 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
           <span aria-live="polite">
             <RunStatusPill status={run.status} fit={null} stopping={!!run.cancel_requested_at} />
           </span>
+          {!run.archived_at && ["failed", "canceled", "skipped"].includes(run.status) && (
+            <button type="button" onClick={() => void setRemoved(true)} disabled={busy} className={quietBtn}>
+              Remove from Runs
+            </button>
+          )}
           {fit !== null && (
             <span className="tnum inline-flex h-[20px] items-center rounded border border-line bg-elevated px-1.5 text-[11px] font-semibold text-muted">
               <span className="sr-only">Fit rating </span>
@@ -547,6 +576,14 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
       </header>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
+      {run.archived_at && (
+        <Notice tone="info">
+          This run is removed from Runs.{" "}
+          <button type="button" onClick={() => void setRemoved(false)} className="font-semibold text-accent-ink hover:underline">
+            Restore
+          </button>
+        </Notice>
+      )}
       {error && <Notice tone="error">{error}</Notice>}
       {run.error && run.status !== "failed" && !tailoring && run.status !== "skipped" && run.status !== "canceled" && (
         <Notice tone="error">{run.error}</Notice>
@@ -692,6 +729,7 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
           Prepare again from scratch
         </button>
       )}
+      {toast && <UndoToast text={toast.text} onUndo={toast.undo ? () => void setRemoved(false) : undefined} />}
     </div>
   );
 }

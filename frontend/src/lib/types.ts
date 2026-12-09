@@ -312,6 +312,7 @@ export interface Run {
   started_at: string | null;
   finished_at: string | null;
   cancel_requested_at?: string | null; // set while running: the worker is stopping it
+  archived_at?: string | null; // set when the user removed the run from Runs
   answers: RunAnswer[] | null;
   result_available: boolean;
   posting_url: string | null; // the job posting, when the run has one

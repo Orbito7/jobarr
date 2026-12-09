@@ -47,7 +47,8 @@ def job_state(cfg, runs_conn, key: tuple[str, str, str]) -> dict:
     ready, otherwise the newest run (None when there are none). `warnings`: the ready run's
     post-run check found problems the user hasn't marked "Looks fine"."""
     rows = [dict(r) for r in runs_conn.execute(
-        "SELECT * FROM runs WHERE job_ats=? AND job_company=? AND job_id=? ORDER BY id DESC",
+        "SELECT * FROM runs WHERE job_ats=? AND job_company=? AND job_id=?"
+        " AND archived_at IS NULL ORDER BY id DESC",
         key,
     )]
     if not rows:

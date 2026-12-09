@@ -8,6 +8,7 @@ import { RunStatusPill } from "../components/RunStatusPill";
 import { External, Play, Search } from "../components/icons";
 import { RunsBoard } from "../components/RunsBoard";
 import { PROGRESS_POLL_MS } from "../lib/progress";
+import { bumpCounts } from "../lib/useCounts";
 import { buildBoard, type Act } from "../lib/runsBoard";
 
 const POLL_MS = 5000;
@@ -72,13 +73,14 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
   const timer = useRef<number | undefined>(undefined);
   const ctrl = useRef<AbortController | null>(null);
   const [nonce, setNonce] = useState(0);
+  const showRemovedRuns = params.get("removed") === "1" && !batch;
   const reload = useCallback(() => setNonce((n) => n + 1), []);
 
   // "Remove" on a Ready to apply or Autopilot stopped row marks the job ignored; Undo puts back the status it had.
-  const [toast, setToast] = useState<{ text: string; item: Removed | null; error?: boolean } | null>(null);
+  const [toast, setToast] = useState<{ text: string; item: Removed | null; error?: boolean; undoRun?: number } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
-  const showToast = (t: { text: string; item: Removed | null; error?: boolean }) => {
+  const showToast = (t: { text: string; item: Removed | null; error?: boolean; undoRun?: number }) => {
     window.clearTimeout(toastTimer.current);
     setToast(t);
     toastTimer.current = window.setTimeout(() => setToast(null), 5000);
@@ -86,6 +88,18 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
   const showRemoved = (r: Removed) => showToast({ text: `Removed ${r.name}`, item: r });
   const undoRemove = async () => {
     const a = toast?.item;
+    const runId = toast?.undoRun;
+    if (runId !== undefined) {
+      setToast(null);
+      try {
+        await api.unarchiveRun(runId);
+        bumpCounts();
+        reload();
+      } catch (err) {
+        showToast({ text: err instanceof ApiError ? err.message : "Undo failed.", item: null, error: true });
+      }
+      return;
+    }
     if (!a) return;
     setToast(null);
     try {
@@ -121,6 +135,11 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
           break;
         case "rerun":
           await api.rerun(a.runId);
+          break;
+        case "archive":
+          await api.archiveRun(a.runId);
+          showToast({ text: "Removed from Runs.", item: null, undoRun: a.runId });
+          bumpCounts();
           break;
         case "looksFine":
           await api.warningsOk(a.runId);
@@ -166,6 +185,7 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
           ctrl.current.signal,
           limit === PAGE_RUNS ? undefined : limit,
           urlQ || undefined,
+          showRemovedRuns,
         );
         if (!live) return;
         setFetched({ data: res, q: urlQ });
@@ -190,13 +210,13 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
       ctrl.current?.abort();
       window.clearTimeout(timer.current);
     };
-  }, [batch, urlQ, nonce, limit]);
+  }, [batch, urlQ, nonce, limit, showRemovedRuns]);
 
   // A new batch (or the first visit) starts from a blank page; later refreshes keep the old data on screen.
   useEffect(() => {
     setFetched(null);
     setError(null);
-  }, [batch]);
+  }, [batch, showRemovedRuns]);
 
   const data = fetched?.data ?? null;
   if (error && !data) return <ErrorState message={error} onRetry={reload} />;
@@ -215,6 +235,17 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
   ].join(" ");
   const searching = !batch && urlQ !== "";
   const queryPending = !batch && fetched !== null && fetched.q !== urlQ;
+
+  async function onRestore(id: number) {
+    try {
+      await api.unarchiveRun(id);
+      bumpCounts();
+      showToast({ text: "Back in Runs.", item: null });
+      reload();
+    } catch (err) {
+      showToast({ text: err instanceof ApiError ? err.message : "That didn't work. Try again.", item: null, error: true });
+    }
+  }
 
   async function applyAll() {
     let sent = 0;
@@ -258,12 +289,32 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
           )}
         </div>
       )}
+      {!batch && (
+        <button
+          type="button"
+          aria-pressed={showRemovedRuns}
+          onClick={() => onNavigate({ name: "runs" }, showRemovedRuns ? { replace: true } : { query: { removed: "1" }, replace: true })}
+          className="self-start rounded-md px-1 py-1 text-[13px] text-muted transition-colors hover:text-ink"
+        >
+          {showRemovedRuns ? "Back to Runs" : "Show removed"}
+        </button>
+      )}
       {worker.state === "paused_manual" && <Notice tone="warn">Paused while a manual Claude session runs. Queued runs start when it ends.</Notice>}
       {!worker.stale && <WorkerLine worker={worker} />}
       {worker.stale && <Notice tone="warn">Worker offline. Queued runs won't start until the claude-code container is back up.</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       {batch && <Recap runs={runs} onNavigate={onNavigate} />}
-      {queryPending ? (
+      {showRemovedRuns ? (
+        runs.length === 0 ? (
+          <EmptyState title="Nothing removed" hint="Runs you remove from Runs show up here." icon={<Play width={22} height={22} />} />
+        ) : (
+          <RunList
+            runs={runs}
+            onNavigate={onNavigate}
+            onRestore={(id) => void onRestore(id)}
+          />
+        )
+      ) : queryPending ? (
         error ? null : <Loading label={searching ? "Searching runs" : "Loading runs"} />
       ) : searching ? (
         <SearchResults
@@ -294,12 +345,12 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
           )}
         </>
       )}
-      {toast && <UndoToast text={toast.text} error={toast.error} onUndo={toast.item ? undoRemove : undefined} />}
+      {toast && <UndoToast text={toast.text} error={toast.error} onUndo={toast.item || toast.undoRun !== undefined ? undoRemove : undefined} />}
     </div>
   );
 }
 
-function RunList({ runs, onNavigate }: { runs: Run[]; onNavigate: Navigate }) {
+function RunList({ runs, onNavigate, onRestore }: { runs: Run[]; onNavigate: Navigate; onRestore?: (id: number) => void }) {
   return (
     <ul className="flex flex-col gap-2">
       {runs.map((r) => (
@@ -321,6 +372,15 @@ function RunList({ runs, onNavigate }: { runs: Run[]; onNavigate: Navigate }) {
               <RunStatusPill status={r.status} fit={r.fit} stopping={!!r.cancel_requested_at} />
             </span>
           </button>
+          {onRestore && (
+            <button
+              type="button"
+              onClick={() => onRestore(r.id)}
+              className="h-10 shrink-0 rounded-md px-2.5 text-[13px] font-medium text-accent-ink hover:bg-elevated"
+            >
+              Restore
+            </button>
+          )}
           {safeHttpUrl(r.posting_url) && (
             <a
               href={safeHttpUrl(r.posting_url) ?? undefined}

@@ -258,22 +258,25 @@ def create_runs_api(cfg: Config) -> Blueprint:
         conn = runs.connect(cfg.runs.runs_db)
         try:
             limit = min(max(request.args.get("limit", 100, type=int), 1), 1000)
+            removed = request.args.get("archived") == "1"
             rows = runs.list_runs(conn, batch_id=request.args.get("batch") or None,
-                                  limit=limit + 1, q=request.args.get("q") or None)
+                                  limit=limit + 1, q=request.args.get("q") or None,
+                                  archived=removed)
             has_more = len(rows) > limit
             rows = rows[:limit]
             worker = {**runs.get_worker_state(conn),
                       "concurrency": settings.get_concurrency(conn, cfg.runs.concurrency)}
             reg = plugins.current()
             # jobs whose ready run waits for answers (autopilot won't apply them until then)
-            needs = autopilot.needs_answers(cfg, conn, registry=reg)
+            # (the removed view is just the removed runs: no board lists)
+            needs = [] if removed else autopilot.needs_answers(cfg, conn, registry=reg)
             # jobs autopilot will apply to on its own (queued, tailoring or waiting to retry)
-            queued = autopilot.queued(cfg, conn, registry=reg)
+            queued = [] if removed else autopilot.queued(cfg, conn, registry=reg)
             # jobs autopilot handed to the user or gave up on
-            attention = autopilot.attention(cfg, conn, registry=reg)
+            attention = [] if removed else autopilot.attention(cfg, conn, registry=reg)
             # finished jobs the user still applies to by hand (handed-back ones move here)
-            ready = ready_mod.ready_to_apply(cfg, conn)
-            ap_limit = autopilot.limit_state(conn)
+            ready = [] if removed else ready_mod.ready_to_apply(cfg, conn)
+            ap_limit = None if removed else autopilot.limit_state(conn)
         finally:
             conn.close()
         listed = {(r["source"], r["job_id"]) for r in ready}
@@ -634,6 +637,47 @@ def create_runs_api(cfg: Config) -> Blueprint:
                 body["stopping"] = True
                 return jsonify(body), 202
             return jsonify(body)
+        finally:
+            conn.close()
+
+    @bp.post("/<int:run_id>/archive")
+    def archive(run_id: int):
+        """Remove a failed, canceled or skipped run from Runs. Undo is the reply's `undo` URL."""
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            row = runs.get_run(conn, run_id)
+            if row is None:
+                return _err("Run not found.", 404)
+            undo = f"/api/runs/{run_id}/unarchive"
+            if row["archived_at"]:
+                return jsonify({"ok": True, "run": run_dict(row), "undo": undo})
+            if row["status"] in ("queued", "running"):
+                return _err("This run is still active. Cancel it first, then remove it.", 409)
+            if row["status"] not in runs.ARCHIVABLE:
+                return _err("A finished run holds your resume and cover letter, so it can't be "
+                            "removed from Runs.", 409)
+            if row["job_ats"] and row["job_id"]:
+                if autopilot.get_row(conn, row["job_ats"], row["job_id"]) is not None:
+                    return _err("Autopilot is tracking this job, so its runs stay on the page.", 409)
+                if row["status"] == "skipped" and conn.execute(
+                        "SELECT 1 FROM runs WHERE job_ats=? AND job_company=? AND job_id=?"
+                        " AND status='done' AND archived_at IS NULL AND id<?",
+                        (row["job_ats"], row["job_company"], row["job_id"], run_id)).fetchone():
+                    return _err("An earlier run of this job finished. Removing this skip would "
+                                "make that one ready to apply again.", 409)
+            runs.archive_run(conn, run_id)
+            return jsonify({"ok": True, "run": run_dict(runs.get_run(conn, run_id)), "undo": undo})
+        finally:
+            conn.close()
+
+    @bp.post("/<int:run_id>/unarchive")
+    def unarchive(run_id: int):
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            if runs.get_run(conn, run_id) is None:
+                return _err("Run not found.", 404)
+            runs.archive_run(conn, run_id, archived=False)  # already back: fine
+            return jsonify({"ok": True, "run": run_dict(runs.get_run(conn, run_id))})
         finally:
             conn.close()
 

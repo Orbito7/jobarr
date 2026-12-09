@@ -1215,3 +1215,102 @@ def test_cancel_finished_run_is_409(logged_in, cfg, status):
 
 def test_cancel_unknown_run_404(logged_in):
     assert logged_in.post("/api/runs/9999/cancel").status_code == 404
+
+
+# ---------------------------------------------------------------- remove from Runs (archive)
+def _ids(logged_in, query=""):
+    return [r["id"] for r in logged_in.get("/api/runs" + query).get_json()["runs"]]
+
+
+def test_archive_failed_run_hides_it_and_undo_restores(logged_in, cfg):
+    run = _make_run(cfg, "failed")
+    res = logged_in.post(f"/api/runs/{run['id']}/archive")
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["run"]["archived_at"] and body["undo"] == f"/api/runs/{run['id']}/unarchive"
+    assert _ids(logged_in) == []
+    assert _ids(logged_in, "?archived=1") == [run["id"]]
+    # the run itself still opens, and its files are not touched
+    assert logged_in.get(f"/api/runs/{run['id']}").status_code == 200
+    assert logged_in.post(body["undo"]).status_code == 200
+    assert _ids(logged_in) == [run["id"]]
+    assert _ids(logged_in, "?archived=1") == []
+
+
+@pytest.mark.parametrize("status", ["canceled", "skipped"])
+def test_archive_canceled_and_skipped(logged_in, cfg, status):
+    run = _make_run(cfg, status)
+    assert logged_in.post(f"/api/runs/{run['id']}/archive").status_code == 200
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_archive_active_run_409_tells_to_cancel(logged_in, cfg, status):
+    run = _make_run(cfg, status)
+    res = logged_in.post(f"/api/runs/{run['id']}/archive")
+    assert res.status_code == 409 and "Cancel it first" in res.get_json()["error"]
+    assert _ids(logged_in) == [run["id"]]
+
+
+def test_archive_done_run_409(logged_in, cfg):
+    run = _make_run(cfg, "done")
+    assert logged_in.post(f"/api/runs/{run['id']}/archive").status_code == 409
+    assert _ids(logged_in) == [run["id"]]
+
+
+def test_archive_missing_run_404(logged_in):
+    assert logged_in.post("/api/runs/999/archive").status_code == 404
+    assert logged_in.post("/api/runs/999/unarchive").status_code == 404
+
+
+def test_archive_twice_is_fine(logged_in, cfg):
+    run = _make_run(cfg, "failed")
+    assert logged_in.post(f"/api/runs/{run['id']}/archive").status_code == 200
+    assert logged_in.post(f"/api/runs/{run['id']}/archive").status_code == 200
+    assert logged_in.post(f"/api/runs/{run['id']}/unarchive").status_code == 200
+    assert logged_in.post(f"/api/runs/{run['id']}/unarchive").status_code == 200
+
+
+def test_archived_run_leaves_counts_and_search(logged_in, cfg):
+    _make_run(cfg, "failed")
+    before = logged_in.get("/api/counts").get_json()
+    run = _make_run(cfg, "queued")  # a live run stays counted
+    logged_in.post(f"/api/runs/{run['id'] - 1}/archive")
+    assert logged_in.get("/api/counts").get_json() == {**before, "runs_active": 1}
+    assert _ids(logged_in, "?q=Acme") == [run["id"]]
+
+
+def test_archived_failed_run_no_longer_marks_the_job_failed(logged_in, cfg):
+    db.update_user_status(cfg.db_path, "greenhouse", "acme", "1", "interested")
+    run = _make_run(cfg, "failed", job=ACME)
+    from jobarr.jobstate import job_state
+    key = ("greenhouse", "acme", "1")
+    conn = runs.connect(cfg.runs.runs_db)
+    try:
+        assert job_state(cfg, conn, key)["state"] == "failed"
+        assert runs.latest_by_job(conn)[key]["id"] == run["id"]
+        logged_in.post(f"/api/runs/{run['id']}/archive")
+        assert job_state(cfg, conn, key)["state"] == "none"
+        assert key not in runs.latest_by_job(conn)
+    finally:
+        conn.close()
+    logged_in.post(f"/api/runs/{run['id']}/unarchive")
+
+
+def test_archive_refused_when_autopilot_tracks_the_job(logged_in, cfg):
+    run = _make_run(cfg, "failed", job=ACME)
+    from jobarr import autopilot
+    conn = runs.connect(cfg.runs.runs_db)
+    try:
+        autopilot.ensure_table(conn)
+        conn.execute("INSERT INTO autopilot (source, job_id, status, requested_at, updated_at)"
+                     " VALUES ('greenhouse', '1', 'pending', 'x', 'x')")
+    finally:
+        conn.close()
+    res = logged_in.post(f"/api/runs/{run['id']}/archive")
+    assert res.status_code == 409 and "Autopilot" in res.get_json()["error"]
+
+
+def test_archive_skip_refused_when_an_earlier_run_is_ready(logged_in, cfg):
+    _make_run(cfg, "done", job=ACME)
+    skipped = _make_run(cfg, "skipped", job=ACME)
+    assert logged_in.post(f"/api/runs/{skipped['id']}/archive").status_code == 409
