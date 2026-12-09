@@ -9,6 +9,7 @@ import { ChevronLeft, FileDoc } from "../components/icons";
 import { safeHttpUrl } from "../lib/format";
 import { PROGRESS_POLL_MS } from "../lib/progress";
 import { NextCard } from "../components/RunNextCard";
+import { RunJdEditor } from "../components/RunJdEditor";
 import {
   ApplicationAnswersFold,
   btn,
@@ -76,6 +77,7 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
   const [retrying, setRetrying] = useState(false);
   const [retried, setRetried] = useState(false);
   const [heldError, setHeldError] = useState<string | null>(null);
+  const [editingJd, setEditingJd] = useState(false);
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -105,6 +107,7 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
     setRequested(false);
     setRetried(false);
     setHeldError(null);
+    setEditingJd(false);
     load(ctrl.signal);
     return () => ctrl.abort();
   }, [id, load]);
@@ -388,6 +391,7 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
         verdict={result?.verdict ?? null}
         canRerun={can_rerun}
         onRerun={() => act(() => api.rerun(id))}
+        onEditJd={() => setEditingJd(true)}
         supersededBy={superseded_by}
       />
     );
@@ -544,6 +548,15 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
 
       {card}
 
+      {editingJd && !tailoring && (
+        <RunJdEditor
+          id={id}
+          canRetry={run.status === "failed" && can_rerun}
+          onClose={() => setEditingJd(false)}
+          onRetry={() => void act(() => api.rerun(id))}
+        />
+      )}
+
       {run.change_request && (
         <section className="flex flex-col gap-1 rounded-lg border border-line bg-surface px-4 py-3">
           <h2 className="text-[13px] font-semibold text-ink">You asked:</h2>
@@ -643,6 +656,17 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
         )}
         {tailoring ? <LiveLog lines={lines} /> : <FinishedLog key={id} id={id} />}
       </div>
+
+      {!tailoring && !editingJd && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setEditingJd(true)}
+          className="self-center px-2 py-2 text-[13px] text-muted underline-offset-4 hover:text-ink hover:underline"
+        >
+          Edit description
+        </button>
+      )}
 
       {run.status === "done" && fromJob && run.kind === "apply" && superseded_by === null && (
         <button

@@ -5,6 +5,7 @@ import type { AutoapplyProgress, HeldQuestion } from "../lib/types";
 import { PROGRESS_STEPS, isStuck, progressText, stepIndex } from "../lib/progress";
 import { Bolt, Check, External, FileDoc } from "./icons";
 import { Notice } from "./ui";
+import { isJdProblem } from "./RunJdEditor";
 import { btn, fieldCls, primaryBtn, quietActionBtn, type AnswersState } from "./RunParts";
 
 type Tone = "neutral" | "warn" | "good" | "flag";
@@ -155,6 +156,8 @@ export type NextCardProps = {
   verdict?: string | null;
   canRerun?: boolean;
   onRerun?: () => void;
+  /** Opens the description editor; offered next to Retry when the failure is about the description. */
+  onEditJd?: () => void;
   supersededBy?: number | null;
   // asking
   questions?: string[];
@@ -264,6 +267,11 @@ export function NextCard(p: NextCardProps) {
                   Open the log below for details{p.canRerun ? ", then retry." : "."}
                 </span>
               )}
+              {failed && p.onEditJd && isJdProblem(p.error) && (
+                <span className="block">
+                  This looks like a problem with the job description. Use Edit description to fix it, then retry.
+                </span>
+              )}
               {p.supersededBy != null && !p.canRerun && (
                 <span className="block">A newer run replaced this one (run {p.supersededBy}).</span>
               )}
@@ -272,7 +280,17 @@ export function NextCard(p: NextCardProps) {
         >
           {p.canRerun && (
             <Actions>
-              <button type="button" className={primaryBtn} disabled={p.busy} onClick={p.onRerun}>
+              {failed && p.onEditJd && isJdProblem(p.error) && (
+                <button type="button" className={primaryBtn} disabled={p.busy} onClick={p.onEditJd}>
+                  Edit description
+                </button>
+              )}
+              <button
+                type="button"
+                className={failed && p.onEditJd && isJdProblem(p.error) ? btn : primaryBtn}
+                disabled={p.busy}
+                onClick={p.onRerun}
+              >
                 {skipped ? "Run anyway" : "Retry"}
               </button>
             </Actions>

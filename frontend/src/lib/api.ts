@@ -7,6 +7,7 @@ import type {
   BatchResponse,
   CreateRunBody,
   CreateRunResponse,
+  RunDescription,
   Counts,
   JobRef,
   SavedResponse,
@@ -353,6 +354,18 @@ export const api = {
 
   cancel: (id: number) =>
     request<CreateRunResponse>(`/api/runs/${id}/cancel`, { method: "POST" }),
+
+  runDescription: (id: number, signal?: AbortSignal) =>
+    request<RunDescription>(`/api/runs/${id}/description`, { signal }),
+
+  saveRunDescription: (id: number, text: string) =>
+    request<RunDescription>(`/api/runs/${id}/description`, {
+      method: "PUT",
+      body: JSON.stringify({ text }),
+    }),
+
+  undoRunDescription: (id: number) =>
+    request<RunDescription>(`/api/runs/${id}/description/undo`, { method: "POST" }),
 };
 
 /** href for a run's PDF (opened by the browser's own viewer). */

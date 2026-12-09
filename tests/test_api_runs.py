@@ -272,7 +272,8 @@ def test_saved_lists_starred_jobs_without_active_runs(logged_in, cfg):
     assert logged_in.post("/api/runs", json={"job": ACME}).status_code == 201
     rows = logged_in.get("/api/saved").get_json()["rows"]
     assert [r["job_id"] for r in rows] == ["9"]
-    assert rows[0]["needs_description"] is True
+    # a feed job with a link is not asked for a paste first: Prepare tries the link
+    assert rows[0]["needs_description"] is False
 
 
 def test_saved_shows_job_again_after_failed_run(logged_in, cfg):
@@ -1100,3 +1101,93 @@ def test_runs_list_and_detail_expose_autopilot_progress(client_with_demo, cfg):
     assert (p["step"], p["detail"]) == ("fill", "Filled 14 of 19 fields") and p["at"]
     det = client_with_demo.get(f"/api/runs/{run['id']}").get_json()["run"]["autoapply_progress"]
     assert det == p
+
+
+# ------------------------------------------------------------- description
+def _jd_text(cfg, run):
+    return (Path(cfg.repo_path) / run["inbox_relpath"]).read_text(encoding="utf-8")
+
+
+def test_get_description(logged_in, cfg):
+    run = _make_run(cfg, "failed")
+    d = logged_in.get(f"/api/runs/{run['id']}/description").get_json()
+    assert d["text"] == "JD" and d["has_prev"] is False and d["can_edit"] is True
+
+
+def test_put_description_keeps_header_and_old_text(logged_in, cfg):
+    run = _make_run(cfg, "failed", job=ACME)
+    r = logged_in.put(f"/api/runs/{run['id']}/description", json={"text": "  New JD\r\nline 2  "})
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["text"] == "New JD\nline 2" and r.get_json()["has_prev"] is True
+    now = _jd_text(cfg, run)
+    assert now.startswith("# jobhub intake\n# company: Acme\n") and now.endswith("\n\nNew JD\nline 2\n")
+    prev = Path(cfg.repo_path) / (run["inbox_relpath"] + ".prev")
+    assert prev.read_text(encoding="utf-8").endswith("\n\nJD\n")
+
+
+def test_put_description_updates_the_jobs_pasted_cache(logged_in, cfg):
+    from jobarr import jd
+    run = _make_run(cfg, "failed", job=ACME)
+    logged_in.put(f"/api/runs/{run['id']}/description", json={"text": "Fresh"})
+    conn = db.read_conn(cfg.db_path)
+    try:
+        raw = json.loads(db.get_job(conn, "greenhouse", "acme", "1")["raw"])
+    finally:
+        conn.close()
+    assert raw[jd.PASTED_KEY] == "Fresh"
+
+
+def test_put_description_then_retry_reads_the_edit(logged_in, cfg):
+    run = _make_run(cfg, "failed", job=ACME)
+    logged_in.put(f"/api/runs/{run['id']}/description", json={"text": "Fixed"})
+    new = logged_in.post(f"/api/runs/{run['id']}/rerun").get_json()["run"]
+    assert new["inbox_relpath"] == run["inbox_relpath"]
+    assert _jd_text(cfg, new).endswith("Fixed\n")
+
+
+def test_undo_description_swaps_back_and_forth(logged_in, cfg):
+    run = _make_run(cfg, "failed")
+    url = f"/api/runs/{run['id']}/description"
+    assert logged_in.post(url + "/undo").status_code == 409  # nothing to restore yet
+    logged_in.put(url, json={"text": "Second"})
+    assert logged_in.post(url + "/undo").get_json()["text"] == "JD"
+    assert logged_in.get(url).get_json()["text"] == "JD"
+    assert logged_in.post(url + "/undo").get_json()["text"] == "Second"
+
+
+@pytest.mark.parametrize("body", [{}, {"text": ""}, {"text": "   "}, {"text": 5}, None])
+def test_put_description_rejects_empty(logged_in, cfg, body):
+    run = _make_run(cfg, "failed")
+    assert logged_in.put(f"/api/runs/{run['id']}/description", json=body).status_code == 400
+    assert _jd_text(cfg, run).endswith("\n\nJD\n")
+
+
+def test_put_description_size_cap(logged_in, cfg):
+    run = _make_run(cfg, "failed")
+    r = logged_in.put(f"/api/runs/{run['id']}/description", json={"text": "x" * 100_001})
+    assert r.status_code == 413
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_put_description_refused_while_active(logged_in, cfg, status):
+    run = _make_run(cfg, status)
+    r = logged_in.put(f"/api/runs/{run['id']}/description", json={"text": "New"})
+    assert r.status_code == 409
+    assert logged_in.post(f"/api/runs/{run['id']}/description/undo").status_code == 409
+    assert _jd_text(cfg, run).endswith("\n\nJD\n")
+
+
+def test_description_unknown_run_and_missing_file(logged_in, cfg):
+    assert logged_in.get("/api/runs/999/description").status_code == 404
+    run = _make_run(cfg, "failed")
+    (Path(cfg.repo_path) / run["inbox_relpath"]).unlink()
+    assert logged_in.put(f"/api/runs/{run['id']}/description", json={"text": "x"}).status_code == 404
+
+
+def test_create_run_reports_why_fetch_failed(logged_in, cfg, monkeypatch):
+    from jobarr import jd_fetch
+    monkeypatch.setattr(jd_fetch, "get_text", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    insert_job(cfg, ats="simplify", company="simp", company_name="Simp", job_id="9",
+               title="Intern", url="http://s/9", raw="")
+    r = logged_in.post("/api/runs", json={"job": NOJD})
+    assert r.status_code == 409 and r.get_json()["reason"] == "The posting could not be fetched"
