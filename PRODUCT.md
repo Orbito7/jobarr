@@ -29,7 +29,7 @@ It is a personal pipeline, not a job board. By itself it stops at the PDFs and a
 - React + Vite + TypeScript + Tailwind SPA (`frontend/`), served by a Flask JSON API under `/api/`.
 - The frontend makes no external network calls: no CDN and no web fonts (it uses a system font stack).
 - Login is required, because a button can start Claude on the machine.
-- Writes are limited and safe: job description intake files, job user status, the Memory answer bank, the profile and resume versions, and the applications table in Jobarr's DB. Every status change is an event that can be undone, and Remove from Tracker has Undo.
+- Writes are limited and safe: job description intake files (and edits to a run's description, with the old text kept), job user status, the Memory answer bank, the profile and resume versions, and the applications table in Jobarr's DB. Every status change is an event that can be undone, and Remove from Tracker has Undo.
 - Heuristic badges come from `filters.yml`: skill-match (include patterns) and red-flag (exclude patterns, with the matched phrase shown).
 - Plug-ins are Python packages that Jobarr loads at start (`docs/plugins.md`). The job boards are built-in plug-ins, and a user can add more. A plug-in can ship a browser extension. It acts in the person's own logged-in browser, never in a server-side browser. It does not evade bot protection, never acts on a site on a timer when autopilot is off, and never keeps a session alive. It presses Submit once and never retries it.
 - A tailoring run reads untrusted job text. Rules limit what a run can read and write outside its work folder (`jobarr/agent_guard.py`); SECURITY.md says what they do not cover.

@@ -26,6 +26,10 @@ docstring).
     `api_autopilot.py`, `api_plugins.py`: routes. Most have a small `_err` helper for error replies.
   - `runs.py`, `applications.py`, `memory.py`, `settings.py`, `profile.py`,
     `resume_store.py`, `autopilot.py`: tables in `jobarr.db`.
+  - `jd.py`, `jd_fetch.py`, `run_jd.py`: a job's description. `jd.py` picks the text (pasted,
+    cached, plug-in); `jd_fetch.py` fetches a feed job's link (board plug-in, JSON-LD, page text)
+    and rejects another company's posting; `run_jd.py` reads and replaces a run's inbox text
+    (the old file is kept as `.prev`).
   - `jobstate.py`: the state of one job, worked out from its run and autopilot rows.
   - `db.py`: jobs live in the feed's database (`jobs.db`), a second file.
   - `worker.py`, `resume_worker.py`: the headless worker. It runs `claude -p`

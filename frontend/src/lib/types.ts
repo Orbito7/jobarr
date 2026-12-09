@@ -492,6 +492,16 @@ export interface CreateRunBody {
   description?: string;
 }
 
+/** A run's job description (GET/PUT /api/runs/<id>/description). */
+export interface RunDescription {
+  ok: boolean;
+  text: string;
+  /** An earlier text is kept, so it can be restored. */
+  has_prev: boolean;
+  max_chars: number;
+  can_edit: boolean;
+}
+
 export interface CreateRunResponse {
   ok: boolean;
   run: Run;
@@ -504,6 +514,8 @@ export interface NeedsPasteBody {
   job_url: string | null;
   company: string;
   title: string;
+  /** Why fetching the description from the link gave nothing, when it was tried. */
+  reason?: string;
   /** True when the job was starred so it waits in Saved. */
   saved?: boolean;
 }

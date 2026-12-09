@@ -14,7 +14,7 @@ from typing import Optional
 
 from flask import Blueprint, jsonify, request, send_file
 
-from . import answer_memory, auth, autopilot, db, feedlink, freetext, history, plugin_api, plugins, posting_links, intake as intake_mod, ready as ready_mod, run_queue as rq, followups, runs, runlog, settings
+from . import run_jd, answer_memory, auth, autopilot, db, feedlink, freetext, history, plugin_api, plugins, posting_links, intake as intake_mod, ready as ready_mod, run_queue as rq, followups, runs, runlog, settings
 from .config import Config
 from .jd import store_pasted
 from .results import ResultError, validate_result
@@ -165,6 +165,7 @@ def create_runs_api(cfg: Config) -> Blueprint:
                 if missing is not None:
                     return jsonify({
                         "ok": False, "needs_paste": True, "job_url": row["url"],
+                        "reason": missing.reason,
                         "company": row["company_name"], "title": row["title"],
                         "saved": save_for_later(key),
                     }), 409
@@ -529,6 +530,93 @@ def create_runs_api(cfg: Config) -> Blueprint:
             return created(conn, rid)
         except runs.DuplicateRun:
             return _err(DUPLICATE, 409)
+        finally:
+            conn.close()
+
+    # ------------------------------------------------- the run's description
+    def jd_target(conn, run_id: int):
+        """(run, None) when the run's description may be read; (None, error reply) otherwise."""
+        run = runs.get_run(conn, run_id)
+        if run is None:
+            return None, _err("Run not found.", 404)
+        return run, None
+
+    def jd_writable(conn, run: dict):
+        """None when the description may change; an error reply while a run uses it."""
+        if (other := run_jd.busy(conn, run)) is not None:
+            return _err("The description can't change while the run is queued or running.", 409,
+                        busy_run=other)
+        return None
+
+    def cache_pasted(run: dict, text: str) -> None:
+        """Keep the job's pasted cache the same as the run's text, so a new Prepare uses it."""
+        if not (run["job_ats"] and run["job_company"] and run["job_id"]):
+            return
+        jconn = db.read_conn(cfg.db_path)
+        try:
+            row = db.get_job(jconn, run["job_ats"], run["job_company"], run["job_id"])
+        finally:
+            jconn.close()
+        if row is not None:
+            store_pasted(cfg, row, text)
+
+    def jd_reply(conn, run: dict):
+        try:
+            out = run_jd.read(cfg, run)
+        except run_jd.JdError as e:
+            return _err(e.message, e.status)
+        return jsonify({"ok": True, **out, "max_chars": run_jd.MAX_CHARS,
+                        "can_edit": run_jd.busy(conn, run) is None})
+
+    @bp.get("/<int:run_id>/description")
+    def get_description(run_id: int):
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            run, bad = jd_target(conn, run_id)
+            if bad is not None:
+                return bad
+            return jd_reply(conn, run)
+        finally:
+            conn.close()
+
+    @bp.put("/<int:run_id>/description")
+    def put_description(run_id: int):
+        if (resp := disabled()) is not None:
+            return resp
+        body = request.get_json(silent=True)
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            run, bad = jd_target(conn, run_id)
+            if bad is not None:
+                return bad
+            if (bad := jd_writable(conn, run)) is not None:
+                return bad
+            try:
+                text = run_jd.replace(cfg, run, body.get("text") if isinstance(body, dict) else None)
+            except run_jd.JdError as e:
+                return _err(e.message, e.status)
+            cache_pasted(run, text)
+            return jd_reply(conn, run)
+        finally:
+            conn.close()
+
+    @bp.post("/<int:run_id>/description/undo")
+    def undo_description(run_id: int):
+        if (resp := disabled()) is not None:
+            return resp
+        conn = runs.connect(cfg.runs.runs_db)
+        try:
+            run, bad = jd_target(conn, run_id)
+            if bad is not None:
+                return bad
+            if (bad := jd_writable(conn, run)) is not None:
+                return bad
+            try:
+                text = run_jd.undo(cfg, run)
+            except run_jd.JdError as e:
+                return _err(e.message, e.status)
+            cache_pasted(run, text)
+            return jd_reply(conn, run)
         finally:
             conn.close()
 
