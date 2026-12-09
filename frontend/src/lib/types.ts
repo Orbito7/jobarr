@@ -311,6 +311,7 @@ export interface Run {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  cancel_requested_at?: string | null; // set while running: the worker is stopping it
   answers: RunAnswer[] | null;
   result_available: boolean;
   posting_url: string | null; // the job posting, when the run has one

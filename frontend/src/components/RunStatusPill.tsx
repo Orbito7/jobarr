@@ -28,7 +28,15 @@ const TONE: Record<RunStatus, string> = {
   canceled: "border-line bg-elevated text-faint",
 };
 
-export function RunStatusPill({ status, fit }: { status: RunStatus; fit: number | null }) {
+export function RunStatusPill({
+  status,
+  fit,
+  stopping = false,
+}: {
+  status: RunStatus;
+  fit: number | null;
+  stopping?: boolean; // a stop was asked for and the run has not ended yet
+}) {
   return (
     <span
       className={
@@ -39,7 +47,7 @@ export function RunStatusPill({ status, fit }: { status: RunStatus; fit: number 
       {status === "running" && (
         <span className="mr-1.5 h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
       )}
-      {runStatusLabel(status, fit)}
+      {status === "running" && stopping ? "Stopping…" : runStatusLabel(status, fit)}
     </span>
   );
 }

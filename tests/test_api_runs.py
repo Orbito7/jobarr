@@ -1192,3 +1192,26 @@ def test_create_run_reports_why_fetch_failed(logged_in, cfg, monkeypatch):
                title="Intern", url="http://s/9", raw="")
     r = logged_in.post("/api/runs", json={"job": NOJD})
     assert r.status_code == 409 and r.get_json()["reason"] == "The posting could not be fetched"
+
+
+def test_cancel_running_run_is_asked_to_stop(logged_in, cfg):
+    run = _make_run(cfg, "running")
+    r = logged_in.post(f"/api/runs/{run['id']}/cancel")
+    assert r.status_code == 202
+    body = r.get_json()
+    assert body["stopping"] is True and body["run"]["status"] == "running"
+    first = body["run"]["cancel_requested_at"]
+    assert first
+    again = logged_in.post(f"/api/runs/{run['id']}/cancel")  # idempotent
+    assert again.status_code == 202 and again.get_json()["run"]["cancel_requested_at"] == first
+    assert logged_in.get(f"/api/runs/{run['id']}").get_json()["run"]["status"] == "running"
+
+
+@pytest.mark.parametrize("status", ["done", "failed", "skipped", "canceled"])
+def test_cancel_finished_run_is_409(logged_in, cfg, status):
+    run = _make_run(cfg, status)
+    assert logged_in.post(f"/api/runs/{run['id']}/cancel").status_code == 409
+
+
+def test_cancel_unknown_run_404(logged_in):
+    assert logged_in.post("/api/runs/9999/cancel").status_code == 404

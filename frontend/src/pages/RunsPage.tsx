@@ -318,7 +318,7 @@ function RunList({ runs, onNavigate }: { runs: Run[]; onNavigate: Navigate }) {
               </span>
             </span>
             <span className="flex shrink-0 flex-col items-end gap-1.5">
-              <RunStatusPill status={r.status} fit={r.fit} />
+              <RunStatusPill status={r.status} fit={r.fit} stopping={!!r.cancel_requested_at} />
             </span>
           </button>
           {safeHttpUrl(r.posting_url) && (

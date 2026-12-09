@@ -1494,3 +1494,62 @@ def test_revise_keeps_facts_the_change_request_mentions(cfg, conn, monkeypatch):
     _go(cfg, conn, run, "done", monkeypatch)
     md = (_out(cfg) / "memory.md").read_text()
     assert "chess" in md and "stamps" not in md
+
+
+def _cancel_soon(cfg, run_id, delay=1.5):
+    import threading
+    def ask():
+        c = runs.connect(cfg.runs.runs_db)
+        try:
+            assert runs.cancel_run(c, run_id) == "stopping"
+        finally:
+            c.close()
+    t = threading.Timer(delay, ask)
+    t.start()
+    return t
+
+
+def test_cancel_request_kills_running_revise_and_restores_pdfs(cfg, conn, monkeypatch):
+    from jobarr import api_runs
+    monkeypatch.setattr(worker, "KILL_GRACE_S", 2)
+    monkeypatch.setenv("FAKE_CLOBBER", "1")
+    out = _old_done_result(cfg)
+    run = _claim(conn, kind="revise", answers=[])
+    timer = _cancel_soon(cfg, run["id"])
+    t0 = time.monotonic()
+    try:
+        status = _go(cfg, conn, run, "sleep", monkeypatch)
+    finally:
+        timer.cancel()
+    assert time.monotonic() - t0 < 15
+    assert status == "canceled"
+    _assert_restored(out)
+    r = runs.get_run(conn, run["id"])
+    assert r["status"] == "canceled" and r["error"] == "Canceled while running"
+    assert r["finished_at"] and r["status"] in api_runs.RERUNNABLE
+    # the folder is free again: a rerun can be queued and claimed
+    runs.create_run(conn, kind="revise", inbox_relpath=r["inbox_relpath"], company="Acme",
+                    title="Eng", answers=[], parent_id=r["id"])
+    assert runs.claim_next(conn) is not None
+
+
+def test_cancel_request_on_apply_leaves_no_result(cfg, conn, monkeypatch):
+    monkeypatch.setattr(worker, "KILL_GRACE_S", 2)
+    run = _claim(conn)
+    timer = _cancel_soon(cfg, run["id"])
+    try:
+        assert _go(cfg, conn, run, "sleep", monkeypatch) == "canceled"
+    finally:
+        timer.cancel()
+    assert not (Path(cfg.repo_path) / run["out_folder"] / "result.json").exists()
+    assert _rows(cfg) == []
+
+
+def test_cancel_run_states(conn):
+    q = runs.create_run(conn, kind="apply", inbox_relpath="jobs/inbox/q.txt", company="A", title="T")
+    assert runs.cancel_run(conn, q) == "canceled" and runs.cancel_run(conn, q) is None
+    r = runs.create_run(conn, kind="apply", inbox_relpath="jobs/inbox/r.txt", company="A", title="T")
+    runs.claim_next(conn)
+    assert not runs.cancel_requested(conn, r)
+    assert runs.cancel_run(conn, r) == "stopping" and runs.cancel_requested(conn, r)
+    assert runs.cancel_run(conn, 999) is None
