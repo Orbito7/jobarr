@@ -1186,7 +1186,8 @@ def test_description_unknown_run_and_missing_file(logged_in, cfg):
 
 def test_create_run_reports_why_fetch_failed(logged_in, cfg, monkeypatch):
     from jobarr import jd_fetch
-    monkeypatch.setattr(jd_fetch, "get_text", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    monkeypatch.setattr(jd_fetch, "_fetch_page", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    monkeypatch.setattr(jd_fetch.socket, "getaddrinfo", lambda host, port, *a, **k: [(2, 1, 6, "", ("93.184.216.34", port))])
     insert_job(cfg, ats="simplify", company="simp", company_name="Simp", job_id="9",
                title="Intern", url="http://s/9", raw="")
     r = logged_in.post("/api/runs", json={"job": NOJD})
