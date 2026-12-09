@@ -431,6 +431,19 @@ def test_list_files_are_scanned_with_the_private_lists(repo, capsys, tmp_path, m
     assert main([str(repo)]) == 0
 
 
+def test_allow_entry_quoting_a_real_line_is_not_a_hit(repo, capsys, tmp_path, monkeypatch):
+    _lists(tmp_path, monkeypatch, personal="zorblax\n")
+    (repo / "docs" / "g.md").write_text("a zorblax in the licence text\n")
+    (repo / "scripts" / "public-allow.txt").write_text(
+        "docs/g.md::a zorblax in the licence text\nsrc/a.py::zorblax made up\n")
+    _git(repo, "add", "-A")
+    assert main([str(repo)]) == 1
+    out = capsys.readouterr().out
+    # the entry that quotes a real line is fine; the one that quotes nothing real is a hit
+    assert "scripts/public-allow.txt:2\n" in out and "scripts/public-allow.txt:1\n" not in out
+    assert "docs/g.md" not in out
+
+
 def _commit(repo, msg="m", name="Tester", email="t@example.com", date=None):
     env = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
            "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email,

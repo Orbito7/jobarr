@@ -455,7 +455,22 @@ def scan(root: Path, files: list[str], words: list[str], exclude: list[str],
 def scan_list_files(root: Path, private: list[str], extra: list[str]) -> list[tuple[str, int, str, str]]:
     """The LIST_FILES against the personal and extra lists (they hold the public words)."""
     present = [p for p in LIST_FILES if (root / p).is_file()]
-    return scan(root, present, private, [], set(), extra, lists=True)
+    return scan(root, present, private, [], _verified_allow_lines(root), extra, lists=True)
+
+
+def _verified_allow_lines(root: Path) -> set[tuple[str, str]]:
+    """Allow-list entries that quote a line really present in a tracked file. Such an entry
+    repeats text that is already public, so it is not scanned again; any other entry is."""
+    out: set[tuple[str, str]] = set()
+    allow_file = "scripts/public-allow.txt"
+    for target, line in _read_allow(root / allow_file):
+        f = root / target
+        if not f.is_file() or ".." in Path(target).parts:
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if line in (ln.strip() for ln in text.splitlines()):
+            out.add((allow_file, f"{target}::{line}"))
+    return out
 
 
 # ---- commit history -------------------------------------------------------------------
