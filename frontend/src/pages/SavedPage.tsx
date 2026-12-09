@@ -103,9 +103,13 @@ function SavedRow({
       onNavigate({ name: "run", id: res.run.id });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && (err.body as NeedsPasteBody | undefined)?.needs_paste) {
+        const why = (err.body as NeedsPasteBody).reason;
         setNeedsPaste(true);
         setOpen(true);
-        setError("Couldn't get the description from the posting. Open it, copy the description, and paste it here.");
+        setError(
+          (why ? why + ". " : "Couldn't get the description from the posting. ") +
+            "Open it, copy the description, and paste it here.",
+        );
         return;
       }
       setError(err instanceof ApiError ? err.message : "Couldn't queue the run. Check your connection and try again.");

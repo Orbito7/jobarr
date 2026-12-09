@@ -29,12 +29,13 @@ class HttpError(RuntimeError):
         self.status = status
 
 
-def _request(req: urllib.request.Request, timeout, context: str, only_200: bool) -> tuple[int, bytes, str]:
+def _request(req: urllib.request.Request, timeout, context: str, only_200: bool,
+             max_bytes: Optional[int] = None) -> tuple[int, bytes, str]:
     label = context or req.full_url
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             status = resp.status
-            body = resp.read()
+            body = resp.read() if max_bytes is None else resp.read(max_bytes + 1)
             charset = resp.headers.get_content_charset() or "utf-8"
     except urllib.error.HTTPError as e:
         e.close()
@@ -43,6 +44,8 @@ def _request(req: urllib.request.Request, timeout, context: str, only_200: bool)
         raise RuntimeError(f"{label}: {e.reason}") from None
     except (OSError, http.client.HTTPException, ValueError) as e:
         raise RuntimeError(f"{label}: {e}") from None
+    if max_bytes is not None and len(body) > max_bytes:
+        raise RuntimeError(f"{label}: the answer is larger than {max_bytes} bytes")
     if (status != 200) if only_200 else not (200 <= status < 300):
         raise HttpError(status, label)
     return status, body, charset
@@ -67,9 +70,10 @@ def _loads(text: str, label: str):
 
 
 def get_text(url: str, *, timeout: float = DEFAULT_TIMEOUT, context: str = "",
-             headers: Optional[dict] = None) -> str:
+             headers: Optional[dict] = None, max_bytes: Optional[int] = None) -> str:
+    """GET `url` as text. With `max_bytes`, a longer answer raises RuntimeError."""
     req = urllib.request.Request(url, headers=_headers(headers))
-    _status, body, charset = _request(req, timeout, context, only_200=True)
+    _status, body, charset = _request(req, timeout, context, only_200=True, max_bytes=max_bytes)
     return _decode(body, charset)
 
 

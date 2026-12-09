@@ -1,7 +1,9 @@
 """Slug + job-description extraction.
 
 JD text comes out of a jobwatch row's `raw` JSON. A pasted text wins, then a cached
-fetch, then an extension job's own description, then the board plug-in's `job_text`.
+fetch, then an extension job's own description, then the board plug-in's `job_text`. A job
+with none of those (a Simplify listing) has its link fetched (`jd_fetch`), and the result
+is cached.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ class ExtractedJD:
     text: str
     source: str          # e.g. "jobwatch:greenhouse"
     needs_paste: bool     # True when no JD is available (placeholder written)
+    reason: str = ""      # why a link fetch gave nothing, when it was tried
 
 
 # Key under which a description the user pasted for a job is cached in that
@@ -94,6 +97,18 @@ def _job_text(row: Any, raw: dict, ats: str, target: Optional[dict], offline: bo
     return text.strip() if isinstance(text, str) else ""
 
 
+def _row_url(row: Any) -> str:
+    try:
+        return (row["url"] or "").strip()
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
+def _can_fetch_link(row: Any, raw: dict, ats: str) -> bool:
+    """A job with a link and no data of an adapter: its link may hold the description."""
+    return bool(_row_url(row)) and not isinstance(raw.get(ats), dict)
+
+
 def has_description(row: Any) -> Optional[bool]:
     """Whether a JD is available from cached data alone. None for a job whose
     description hasn't been fetched yet (Prepare will try)."""
@@ -101,6 +116,8 @@ def has_description(row: Any) -> Optional[bool]:
     text = _job_text(row, _raw(row), ats, None, True)
     if text is None:
         return None
+    if not text and _can_fetch_link(row, _raw(row), ats):
+        return None  # Prepare will try the link
     return bool(text)
 
 
@@ -124,7 +141,8 @@ def store_pasted(cfg, row: Any, text: str) -> bool:
 def extract_jd(row: Any, cfg) -> ExtractedJD:
     """Best-effort JD text for a jobwatch row. A pasted JD wins. When the board's plug-in
     has to fetch the text (Workday), the text is cached back into `raw`. A source with
-    no JD (Simplify) gets a placeholder and needs_paste=True."""
+    no JD (Simplify) has its link fetched and the text cached; when that gives nothing it
+    gets a placeholder, needs_paste=True and the reason."""
     ats = (row["ats"] or "").lower()
     raw = _raw(row)
     source = f"jobwatch:{ats}"
@@ -145,6 +163,22 @@ def extract_jd(row: Any, cfg) -> ExtractedJD:
                 conn.close()
 
     text = (text or "").strip()
+    reason = ""
+    if not text and _can_fetch_link(row, raw, ats):
+        from . import jd_fetch  # lazy: only a job with no text gets here
+
+        got = jd_fetch.fetch_description(row)
+        text, reason = got.text, got.reason
+        if text:
+            source = f"link:{got.source}"
+            raw[CACHED_KEY] = text
+            conn = jw_db.connect(cfg.db_path)
+            try:
+                jw_db.update_raw(
+                    conn, row["ats"], row["company"], row["job_id"], json.dumps(raw),
+                )
+            finally:
+                conn.close()
     if not text:
-        return ExtractedJD(text=PLACEHOLDER, source=source, needs_paste=True)
+        return ExtractedJD(text=PLACEHOLDER, source=source, needs_paste=True, reason=reason)
     return ExtractedJD(text=text, source=source, needs_paste=False)
