@@ -13,6 +13,8 @@ import type {
 import type { Navigate } from "../lib/router";
 import { api, ApiError } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
+import { usePolling } from "../lib/usePolling";
+import { jobsPollMs } from "../lib/progress";
 import { useVirtual } from "../lib/useVirtual";
 import { useNarrow } from "../lib/useNarrow";
 import { bumpCounts } from "../lib/useCounts";
@@ -93,6 +95,8 @@ export function JobsPage({ config, onNavigate }: { config: AppConfig; onNavigate
 
   const filterKey = JSON.stringify(filters);
   const res = useAsync((signal) => api.jobs(filters, signal), [filterKey]);
+  // Badges follow a job through tailoring and autopilot without a refresh.
+  usePolling(res.refresh, jobsPollMs(res.data?.rows), [filterKey]);
 
   // Reset optimistic overrides whenever the server set changes.
   useEffect(() => setOverrides({}), [res.data]);

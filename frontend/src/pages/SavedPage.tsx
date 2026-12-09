@@ -7,6 +7,8 @@ import type { Navigate } from "../lib/router";
 import { useQuery } from "../lib/router";
 import { api, ApiError } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
+import { usePolling } from "../lib/usePolling";
+import { jobsPollMs } from "../lib/progress";
 import { bumpCounts } from "../lib/useCounts";
 import { Loading, EmptyState, ErrorState, PageHeader } from "../components/ui";
 import { Bookmark, External, Play, ChevronRight } from "../components/icons";
@@ -18,6 +20,7 @@ const REPREPARE_CONFIRM =
 
 export function SavedPage({ onNavigate }: { onNavigate: Navigate }) {
   const res = useAsync((signal) => api.saved(signal), []);
+  usePolling(res.refresh, jobsPollMs(res.data?.rows), []);
   const openKey = useQuery().get("open");
   const [hidden, setHidden] = useState<Set<string>>(new Set());
 
