@@ -1030,3 +1030,52 @@ def test_set_progress_rejects_retry_wait_and_refined_claim(conn):
                  " last_error='Timed out' WHERE job_id=?", (SUBMIT_LOCK_STEP, JID))
     assert set_progress(conn, SRC, JID, "fill", "late") is False
     assert _progress(conn) == (None, None, None)
+
+
+# ------------------------------------------------------------------ claimed, waiting, canceled
+def _claim_lock(conn):
+    from jobarr.autopilot import SUBMIT_CLAIMED_REASON, SUBMIT_LOCK_STEP, set_progress
+    conn.execute("UPDATE autopilot SET status='held_up', held_step=?, last_error=? WHERE job_id=?",
+                 (SUBMIT_LOCK_STEP, SUBMIT_CLAIMED_REASON, JID))
+    assert set_progress(conn, SRC, JID, "submit", "Pressing Submit")
+
+
+def test_a_claimed_job_is_in_flight_not_needing_you(cfg, conn):
+    from jobarr.autopilot import is_claimed
+    _ready(cfg, conn)
+    _claim_lock(conn)
+    assert is_claimed(get_row(conn, SRC, JID))
+    assert attention(cfg, conn) == []
+    got = queued(cfg, conn)
+    assert [(q["job_id"], q["state"]) for q in got] == [(JID, "applying")]
+    assert got[0]["progress"]["step"] == "submit"
+    # a held-up row with another reason is still the user's
+    conn.execute("UPDATE autopilot SET last_error='something else' WHERE job_id=?", (JID,))
+    assert queued(cfg, conn) == [] and [a["job_id"] for a in attention(cfg, conn)] == [JID]
+
+
+def test_a_claimed_job_is_not_ready_to_apply(cfg, conn):
+    from jobarr.ready import ready_to_apply
+    _ready(cfg, conn)
+    _claim_lock(conn)
+    assert ready_to_apply(cfg, conn) == []
+
+
+def test_queue_view_has_ref_and_waiting_states(cfg, conn, demo):
+    reg = plugins.load(demo)
+    _sent(cfg, conn, "queued", job_id="j1")  # tailoring
+    _ready(cfg, conn, job_id="j2")           # ready, retry delay
+    later = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat(timespec="seconds")
+    _set_row(conn, job_id="j2", retry_at=later)
+    waiting = {w["job_id"]: w for w in _q(cfg, conn, registry=reg)["waiting"]}
+    assert {j: w["state"] for j, w in waiting.items()} == {"j1": "tailoring", "j2": "retry_wait"}
+    assert waiting["j1"]["ref"] == "REF-j1"
+    assert queued(cfg, conn, registry=reg)[0]["ref"] == "REF-j1"
+
+
+def test_a_canceled_tailoring_run_reads_canceled_not_failed(cfg, conn):
+    _sent(cfg, conn, "canceled")
+    qs = queue_state(cfg, conn, SRC, JID)
+    assert qs["state"] == "tailor_canceled"
+    assert [a["status"] for a in attention(cfg, conn)] == ["tailor_canceled"]
+    assert [s["job_id"] for s in _q(cfg, conn)["stopped"]] == [JID]

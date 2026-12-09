@@ -2,12 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import type { AppConfig, RunDetailResponse } from "../lib/types";
 import { api, ApiError, runFileUrl } from "../lib/api";
 import type { Navigate } from "../lib/router";
-import { Loading, ErrorState, Notice, CopyButton } from "../components/ui";
+import { Loading, ErrorState, Notice, CopyButton, UndoToast, quietBtn } from "../components/ui";
 import { RunStatusPill } from "../components/RunStatusPill";
 import { Blocks, parseSections } from "../components/Markdown";
 import { ChevronLeft, FileDoc } from "../components/icons";
 import { safeHttpUrl } from "../lib/format";
-import { PROGRESS_POLL_MS } from "../lib/progress";
+import { bumpCounts } from "../lib/useCounts";
+import { runPollMs } from "../lib/progress";
+import { canRemoveRun } from "../lib/runsBoard";
+import { usePolling } from "../lib/usePolling";
 import { NextCard } from "../components/RunNextCard";
 import { RunJdEditor } from "../components/RunJdEditor";
 import {
@@ -161,21 +164,22 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
     };
   }, [id, active, load]);
 
-  // While autopilot is applying (progress reported, or the submit claimed), refresh every 3 s.
-  const applyingNow =
-    !!data &&
-    !data.run.user_status?.includes("applied") &&
-    data.run.autoapply !== "applied" &&
-    (!!data.run.autoapply_progress ||
-      data.run.autoapply_state === "queued" ||
-      data.run.autoapply_step === "submit-unconfirmed");
-  useEffect(() => {
-    if (!applyingNow) return;
-    const t = window.setInterval(() => {
-      if (!document.hidden) void load();
-    }, PROGRESS_POLL_MS);
-    return () => window.clearInterval(t);
-  }, [applyingNow, load]);
+  // Live: refetch every 3 s while the run or autopilot's apply is moving (writing answers, queued,
+  // applying), slowly while autopilot waits, and not at all once everything is terminal. Pauses
+  // while the tab is hidden. Quiet: a failed fetch backs off and keeps what is on screen, and an
+  // unchanged reply keeps the same object, so open editors and forms are left alone.
+  const pollDelay = runPollMs(data?.run);
+  const [, setTick] = useState(0); // an unchanged reply still re-renders, so "3 s ago" and "stuck" stay true
+  usePolling(
+    async (signal) => {
+      const d = await api.run(id, signal);
+      if (signal.aborted) return;
+      setData((prev) => (prev && JSON.stringify(prev) === JSON.stringify(d) ? prev : d));
+      setTick((t) => t + 1);
+    },
+    pollDelay,
+    [id],
+  );
 
   async function act(fn: () => Promise<{ run: { id: number } }>): Promise<boolean> {
     if (busy) return false;
@@ -192,6 +196,29 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
           : { text: "Something went wrong.", tone: "error" },
       );
       return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const [toast, setToast] = useState<{ text: string; undo?: boolean } | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  async function setRemoved(remove: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await (remove ? api.archiveRun(id) : api.unarchiveRun(id));
+      bumpCounts();
+      setToast(remove ? { text: "Removed from Runs.", undo: true } : { text: "Back in Runs." });
+      await load();
+    } catch (e) {
+      setNotice({ text: e instanceof ApiError ? e.message : "Something went wrong.", tone: "error" });
     } finally {
       setBusy(false);
     }
@@ -292,6 +319,7 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
   const answerState = useApplicationAnswers(
     id,
     !!data && (data.result?.status === "done" || (data.run.held_questions?.length ?? 0) > 0),
+    data?.run.autoapply_state ?? "", // reload the written answers when autopilot's state moves on
   );
 
   if (error && !data) return <ErrorState message={error} onRetry={() => load()} />;
@@ -519,6 +547,11 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
           <span aria-live="polite">
             <RunStatusPill status={run.status} fit={null} stopping={!!run.cancel_requested_at} />
           </span>
+          {!run.archived_at && canRemoveRun(run) && (
+            <button type="button" onClick={() => void setRemoved(true)} disabled={busy} className={quietBtn}>
+              Remove from Runs
+            </button>
+          )}
           {fit !== null && (
             <span className="tnum inline-flex h-[20px] items-center rounded border border-line bg-elevated px-1.5 text-[11px] font-semibold text-muted">
               <span className="sr-only">Fit rating </span>
@@ -547,6 +580,14 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
       </header>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
+      {run.archived_at && (
+        <Notice tone="info">
+          This run is removed from Runs.{" "}
+          <button type="button" onClick={() => void setRemoved(false)} className="font-semibold text-accent-ink hover:underline">
+            Restore
+          </button>
+        </Notice>
+      )}
       {error && <Notice tone="error">{error}</Notice>}
       {run.error && run.status !== "failed" && !tailoring && run.status !== "skipped" && run.status !== "canceled" && (
         <Notice tone="error">{run.error}</Notice>
@@ -692,6 +733,7 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
           Prepare again from scratch
         </button>
       )}
+      {toast && <UndoToast text={toast.text} onUndo={toast.undo ? () => void setRemoved(false) : undefined} />}
     </div>
   );
 }

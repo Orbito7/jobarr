@@ -2,7 +2,8 @@
 
 A job is listed when its run is ready (done, PDFs on disk), it isn't marked applied or
 ignored, and autopilot won't apply to it: a job autopilot has no row for, or one that was
-stopped or handed back. Jobs still in autopilot's queue (pending) or applied by it are left
+stopped or handed back. Jobs still in autopilot's queue (pending), claimed by the extension
+for a submit, or applied by it are left
 out, whatever their source.
 """
 
@@ -27,7 +28,7 @@ def ready_to_apply(cfg, runs_conn: sqlite3.Connection, limit: int = 100) -> list
     registry = plugins.current()
     keys = runs_conn.execute(
         "SELECT job_ats, job_company, job_id FROM runs WHERE job_ats IS NOT NULL"
-        " AND job_company IS NOT NULL AND job_id IS NOT NULL"
+        " AND job_company IS NOT NULL AND job_id IS NOT NULL AND archived_at IS NULL"
         " GROUP BY job_ats, job_company, job_id ORDER BY MAX(id) DESC LIMIT ?", (limit,),
     ).fetchall()
     jobs = db.read_conn(cfg.db_path)
@@ -39,7 +40,7 @@ def ready_to_apply(cfg, runs_conn: sqlite3.Connection, limit: int = 100) -> list
             if job is None or job["user_status"] in _DONE_WITH:
                 continue
             auto = rows.get((key[0], key[2]))
-            if auto and auto["status"] in _AUTOPILOT_OWNS:
+            if auto and (auto["status"] in _AUTOPILOT_OWNS or autopilot.is_claimed(auto)):
                 continue
             state = job_state(cfg, runs_conn, key)
             if state["state"] != "ready":
@@ -58,6 +59,7 @@ def ready_to_apply(cfg, runs_conn: sqlite3.Connection, limit: int = 100) -> list
                 "open_questions": state["open_questions"],
                 "autoapply": auto["status"] if auto else None,
                 "last_error": auto["last_error"] if auto else None,
+                "held_questions": autopilot.held_questions(auto),
                 "autopilot_ready": ap_ready,
             })
         return out

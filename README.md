@@ -146,7 +146,8 @@ warnings, is held and waits for you. A warning hold waits until you click
 "Looks fine". No plug-in that submits ships in this repo.
 
 The guide is [`docs/plugins.md`](docs/plugins.md). It is written so that you can hand
-it to an AI coding tool. A small working example is in `examples/adapter-demo/`.
+it to an AI coding tool. Working examples: an add-on in `examples/adapter-demo/`, a
+companion in `examples/companion-demo/` and a browser extension in `examples/extension-demo/`.
 
 ## Updating
 

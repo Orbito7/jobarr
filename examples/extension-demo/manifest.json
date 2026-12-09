@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Jobarr demo extension",
+  "version": "0.1.0",
+  "description": "A reference skeleton for a Jobarr add-on's browser extension. It fills a demo form inside the extension and never acts on a real job site.",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": ["http://localhost:5050/*", "http://127.0.0.1:5050/*"],
+  "background": {"service_worker": "background.js", "type": "module"},
+  "action": {"default_popup": "popup.html", "default_title": "Jobarr demo"}
+}

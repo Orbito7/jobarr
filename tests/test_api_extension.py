@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from jobarr import autopilot, db, runs
+from jobarr import autopilot, db, ext_contract, runs
 from jobarr.app import create_app
 from tests.conftest import (DEMO_JOB, EXT_HEADERS, ext_client, finish_last_run, switch_plugin,
                             insert_job, ready_demo_run, run_rows, send_job, with_adapter)
@@ -79,14 +79,14 @@ def _result(c, job_id, result, **kw):
 # ---------------------------------------------------------------- auth and sources
 def test_ping_lists_sources(ext):
     assert ext.get("/api/ext/ping", headers=H).get_json() == {
-        "ok": True, "api": 1, "sources": ["demo"],
+        "ok": True, "api": 1, "features": list(ext_contract.FEATURES), "sources": ["demo"],
         "autopilot_settings": {"submit_when_ready": "visible", "daily_limit": 25}}
 
 
 def test_ping_with_no_adapter_lists_none(cfg, monkeypatch):
     c = _client(cfg, monkeypatch)
     assert c.get("/api/ext/ping", headers=H).get_json() == {
-        "ok": True, "api": 1, "sources": [],
+        "ok": True, "api": 1, "features": list(ext_contract.FEATURES), "sources": [],
         "autopilot_settings": {"submit_when_ready": "visible", "daily_limit": 25}}
 
 
@@ -146,7 +146,7 @@ def test_ping_lists_extension_sources_only(cfg, monkeypatch, with_profile):
     c = _client(_with_board(cfg), monkeypatch)
     r = c.get("/api/ext/ping", headers=H)
     assert r.get_json() == {
-        "ok": True, "api": 1, "sources": ["demo"],
+        "ok": True, "api": 1, "features": list(ext_contract.FEATURES), "sources": ["demo"],
         "autopilot_settings": {"submit_when_ready": "visible", "daily_limit": 25}}
 
 
@@ -870,6 +870,9 @@ def test_timeout_report_refines_the_reason_but_keeps_the_lock(ext, demo):
     row = _row(demo)
     assert row["last_error"] == msg and row["held_step"] == "submit-unconfirmed"
     assert _claim(ext, run_id=run["id"], requested_at=stamp).status_code == 409
+    # a retry report cannot put it back
+    _result(ext, JID, "failed", error="x")
+    assert _row(demo)["status"] == "held_up"
 
 
 def test_profile_read_for_the_extension_carries_every_form_field(ext):

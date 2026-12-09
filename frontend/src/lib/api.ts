@@ -313,11 +313,12 @@ export const api = {
       body: JSON.stringify({ jobs, ...(force ? { force: true } : {}) }),
     }),
 
-  runs: (batch?: string, signal?: AbortSignal, limit?: number, q?: string) => {
+  runs: (batch?: string, signal?: AbortSignal, limit?: number, q?: string, archived?: boolean) => {
     const params = new URLSearchParams();
     if (batch) params.set("batch", batch);
     if (limit) params.set("limit", String(limit));
     if (q) params.set("q", q);
+    if (archived) params.set("archived", "1");
     const qs = params.toString();
     return request<RunsResponse>(qs ? `/api/runs?${qs}` : "/api/runs", { signal });
   },
@@ -351,6 +352,12 @@ export const api = {
 
   rerun: (id: number) =>
     request<CreateRunResponse>(`/api/runs/${id}/rerun`, { method: "POST" }),
+
+  archiveRun: (id: number) =>
+    request<{ ok: true; run: unknown }>(`/api/runs/${id}/archive`, { method: "POST" }),
+
+  unarchiveRun: (id: number) =>
+    request<{ ok: true; run: unknown }>(`/api/runs/${id}/unarchive`, { method: "POST" }),
 
   cancel: (id: number) =>
     request<CreateRunResponse>(`/api/runs/${id}/cancel`, { method: "POST" }),

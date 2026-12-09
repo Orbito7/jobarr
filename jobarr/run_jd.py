@@ -2,7 +2,9 @@
 
 A run's JD is its inbox file, `jobs/inbox/<slug>.txt`: a `# jobhub intake` header, then the
 description. Replacing it keeps the whole old file next to it as `<slug>.txt.prev`, so Undo can
-put it back (and Undo is itself undoable: the two files swap). Retry re-queues the same
+put it back (and Undo is itself undoable: the two files swap). The saved copy the run made,
+`<out folder>/jd.txt`, follows the edit (when it exists; its own `.prev` too), so a revise, the
+extension's answers and the memory routing read the edited text. Retry re-queues the same
 inbox file, so the edit is what the next run reads. The job's pasted cache is updated too
 (`jd.store_pasted`), so a new Prepare on the job uses it. Stdlib only.
 """
@@ -56,6 +58,16 @@ def _prev(path: Path) -> Path:
     return path.with_name(path.name + ".prev")
 
 
+def _saved_copy(cfg, run: dict) -> Optional[Path]:
+    """`<out folder>/jd.txt`, the copy a run saved of the posting, when it exists inside the repo."""
+    rel = run.get("out_folder") or ""
+    if not rel:
+        return None
+    root = Path(cfg.repo_path).resolve()
+    path = (root / rel / "jd.txt").resolve()
+    return path if path.is_relative_to(root) and path.is_file() else None
+
+
 def read(cfg, run: dict) -> dict:
     path = inbox_file(cfg, run)
     return {"text": _split(path.read_text(encoding="utf-8"))[1], "has_prev": _prev(path).is_file()}
@@ -91,6 +103,10 @@ def replace(cfg, run: dict, text: object) -> str:
         return text
     _write(_prev(path), old)
     _write(path, _with_body(old, text))
+    saved = _saved_copy(cfg, run)
+    if saved is not None:
+        _write(_prev(saved), saved.read_text(encoding="utf-8"))
+        _write(saved, text + "\n")
     log_action(cfg.log_path, "jd-edit", f"run={run['id']} path={path}")
     return text
 
@@ -104,6 +120,11 @@ def undo(cfg, run: dict) -> str:
     current, earlier = path.read_text(encoding="utf-8"), prev.read_text(encoding="utf-8")
     _write(path, earlier)
     _write(prev, current)
+    saved = _saved_copy(cfg, run)
+    if saved is not None and _prev(saved).is_file():
+        now_text, before = saved.read_text(encoding="utf-8"), _prev(saved).read_text(encoding="utf-8")
+        _write(saved, before)
+        _write(_prev(saved), now_text)
     log_action(cfg.log_path, "jd-undo", f"run={run['id']} path={path}")
     return _split(earlier)[1]
 

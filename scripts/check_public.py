@@ -482,7 +482,7 @@ def _git(root: Path, *args: str) -> bytes:
 
 def scan_commits(root: Path, rng: str, words: list[str], extra: list[str],
                  exclude: list[str], allow: set[tuple[str, str]], found: Findings,
-                 ) -> list[tuple[str, int, str, str]]:
+                 credit: str = "") -> list[tuple[str, int, str, str]]:
     """Hits in the author/committer names and emails, messages, changed file names and
     changed blobs of every commit in the `git log` range `rng`."""
     rx, extra_rx = _regex(words), _regex(extra)
@@ -516,7 +516,7 @@ def scan_commits(root: Path, rng: str, words: list[str], extra: list[str],
                 continue
             blobs.add(new_sha)
             hits += scan_bytes(path, _git(root, "cat-file", "blob", new_sha), frxs, found,
-                               allow, label=label)
+                               allow, credit, label=label)
     return hits
 
 
@@ -612,7 +612,7 @@ def main(argv: list[str] | None = None) -> int:
     checked = f"{len(files)} files"
     for rng in opts["--check-commits"]:
         try:
-            hits += scan_commits(root, rng, words, extra, exclude, allow, found)
+            hits += scan_commits(root, rng, words, extra, exclude, allow, found, credit=credit)
         except subprocess.CalledProcessError:
             print(f"public check: cannot read the commit range {rng!r} (failing closed)")
             return 1

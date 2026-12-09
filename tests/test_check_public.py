@@ -484,3 +484,19 @@ def test_gitignore_blocks_word_list_copies():
     text = (Path(__file__).resolve().parents[1] / ".gitignore").read_text().split()
     for name in ("private-words.txt", "extra-words.txt", "portal-words.txt"):
         assert name in text
+
+
+def test_check_commits_lets_the_credit_line_pass_when_the_name_is_set(
+        repo, capsys, tmp_path, monkeypatch):
+    _lists(tmp_path, monkeypatch, personal="zorblax\n")
+    _commit(repo, "base")
+    base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    (repo / "README.md").write_text("Made by zorblax\n")
+    _git(repo, "add", "-A")
+    _commit(repo, "credit")
+    monkeypatch.setenv("JOBARR_CREDIT_NAME", "zorblax")
+    assert main([str(repo), "--check-commits", f"{base}..HEAD"]) == 0
+    capsys.readouterr()
+    monkeypatch.delenv("JOBARR_CREDIT_NAME")
+    assert main([str(repo), "--check-commits", f"{base}..HEAD"]) == 1

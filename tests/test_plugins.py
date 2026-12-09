@@ -141,7 +141,7 @@ def test_demo_ingest_and_describe(demo):
     assert job["extra"] == {"deadline": "2026-12-01", "ref": "R1"}
     assert a.describe(job) == {"ref": "R1", "deadline": "2026-12-01"}
     bare = a.ingest({"job_id": "1", "company": "a", "organization": "A", "title": "T",
-                     "url": "u", "description": "d"})
+                     "url": "https://x/u", "description": "d"})
     assert bare["extra"] == {} and a.describe(bare) == {}
     with pytest.raises(PluginError) as e:
         a.ingest({"job_id": "1"})
@@ -565,6 +565,6 @@ def test_get_plugins_lists_setup_issues(cfg):
     assert {p["key"]: p["issues"] for p in conf}["needy"][0]["message"] == "Missing city"
 
 
-def test_builtin_plugins_have_no_issues(client_with_demo):
+def test_builtin_plugins_have_no_issues(client_with_demo, demo, with_profile):
     got = client_with_demo.get("/api/plugins").get_json()["plugins"]
     assert got and all(p["issues"] == [] for p in got)

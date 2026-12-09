@@ -7,16 +7,13 @@ import { safeHttpUrl } from "../lib/format";
 import { RunStatusPill } from "../components/RunStatusPill";
 import { External, Play, Search } from "../components/icons";
 import { RunsBoard } from "../components/RunsBoard";
-import { PROGRESS_POLL_MS } from "../lib/progress";
+import { bumpCounts } from "../lib/useCounts";
+import { runsPollMs, runInFlight } from "../lib/progress";
+import { usePolling, POLL_IDLE_MS } from "../lib/usePolling";
 import { buildBoard, type Act } from "../lib/runsBoard";
 
-const POLL_MS = 5000;
-const APPLY_POLL_MS = PROGRESS_POLL_MS; // while the extension reports progress
-const IDLE_POLL_MS = 20_000;
 const SEARCH_DEBOUNCE_MS = 250;
 const PAGE_RUNS = 100;
-
-const isActive = (r: Run) => r.status === "queued" || r.status === "running";
 
 export function formatWhen(ts: string): string {
   const t = Date.parse(ts);
@@ -69,16 +66,15 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
 
   const [fetched, setFetched] = useState<{ data: RunsResponse; q: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const timer = useRef<number | undefined>(undefined);
-  const ctrl = useRef<AbortController | null>(null);
   const [nonce, setNonce] = useState(0);
+  const showRemovedRuns = params.get("removed") === "1" && !batch;
   const reload = useCallback(() => setNonce((n) => n + 1), []);
 
   // "Remove" on a Ready to apply or Autopilot stopped row marks the job ignored; Undo puts back the status it had.
-  const [toast, setToast] = useState<{ text: string; item: Removed | null; error?: boolean } | null>(null);
+  const [toast, setToast] = useState<{ text: string; item: Removed | null; error?: boolean; undoRun?: number } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
-  const showToast = (t: { text: string; item: Removed | null; error?: boolean }) => {
+  const showToast = (t: { text: string; item: Removed | null; error?: boolean; undoRun?: number }) => {
     window.clearTimeout(toastTimer.current);
     setToast(t);
     toastTimer.current = window.setTimeout(() => setToast(null), 5000);
@@ -86,6 +82,18 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
   const showRemoved = (r: Removed) => showToast({ text: `Removed ${r.name}`, item: r });
   const undoRemove = async () => {
     const a = toast?.item;
+    const runId = toast?.undoRun;
+    if (runId !== undefined) {
+      setToast(null);
+      try {
+        await api.unarchiveRun(runId);
+        bumpCounts();
+        reload();
+      } catch (err) {
+        showToast({ text: err instanceof ApiError ? err.message : "Undo failed.", item: null, error: true });
+      }
+      return;
+    }
     if (!a) return;
     setToast(null);
     try {
@@ -122,6 +130,11 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
         case "rerun":
           await api.rerun(a.runId);
           break;
+        case "archive":
+          await api.archiveRun(a.runId);
+          showToast({ text: "Removed from Runs.", item: null, undoRun: a.runId });
+          bumpCounts();
+          break;
         case "looksFine":
           await api.warningsOk(a.runId);
           break;
@@ -146,57 +159,42 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
   const limit = limitState.key === queryKey ? limitState.value : PAGE_RUNS;
   const loadMore = () => setLimitState({ key: queryKey, value: limit + PAGE_RUNS });
 
-  // Refresh live: fast while something is queued or running, slower otherwise (autopilot
-  // and the extension change things too), paused while the tab is hidden, and right away
-  // when it comes back.
-  useEffect(() => {
-    let live = true;
-    let lastActive = false;
-    let applying = false;
-    const schedule = () => {
-      window.clearTimeout(timer.current);
-      if (live && !document.hidden) timer.current = window.setTimeout(tick, applying ? APPLY_POLL_MS : lastActive ? POLL_MS : IDLE_POLL_MS);
-    };
-    const tick = async () => {
-      ctrl.current?.abort();
-      ctrl.current = new AbortController();
+  // Refresh live: every 3 s while something is queued, running or in autopilot's hands, slowly
+  // otherwise (autopilot and the extension change things too), paused while the tab is hidden
+  // and fetched at once when it comes back. A failed refresh backs off quietly. Unchanged data
+  // keeps its object, so nothing re-renders.
+  const [, setTick] = useState(0); // an unchanged reply still re-renders, so ages ("3 s ago") stay true
+  usePolling(
+    async (signal) => {
       try {
         const res = await api.runs(
           batch,
-          ctrl.current.signal,
+          signal,
           limit === PAGE_RUNS ? undefined : limit,
           urlQ || undefined,
+          showRemovedRuns,
         );
-        if (!live) return;
-        setFetched({ data: res, q: urlQ });
+        if (signal.aborted) return;
+        setFetched((prev) =>
+          prev && prev.q === urlQ && JSON.stringify(prev.data) === JSON.stringify(res) ? prev : { data: res, q: urlQ },
+        );
         setError(null);
-        applying = !!res.autopilot_queued?.some((q) => q.progress);
-        lastActive = res.runs.some(isActive) || !!res.autopilot_queued?.length;
+        setTick((t) => t + 1);
       } catch (e) {
-        if (!live || (e instanceof DOMException && e.name === "AbortError")) return;
-        setError(e instanceof ApiError ? e.message : "Something went wrong.");
+        if (!signal.aborted) setError(e instanceof ApiError ? e.message : "Something went wrong.");
+        throw e;
       }
-      schedule();
-    };
-    const onVisible = () => {
-      if (document.hidden) window.clearTimeout(timer.current);
-      else tick();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    tick();
-    return () => {
-      live = false;
-      document.removeEventListener("visibilitychange", onVisible);
-      ctrl.current?.abort();
-      window.clearTimeout(timer.current);
-    };
-  }, [batch, urlQ, nonce, limit]);
+    },
+    runsPollMs(fetched?.data) ?? POLL_IDLE_MS,
+    [batch, urlQ, nonce, limit, showRemovedRuns],
+    { immediate: true },
+  );
 
   // A new batch (or the first visit) starts from a blank page; later refreshes keep the old data on screen.
   useEffect(() => {
     setFetched(null);
     setError(null);
-  }, [batch]);
+  }, [batch, showRemovedRuns]);
 
   const data = fetched?.data ?? null;
   if (error && !data) return <ErrorState message={error} onRetry={reload} />;
@@ -215,6 +213,17 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
   ].join(" ");
   const searching = !batch && urlQ !== "";
   const queryPending = !batch && fetched !== null && fetched.q !== urlQ;
+
+  async function onRestore(id: number) {
+    try {
+      await api.unarchiveRun(id);
+      bumpCounts();
+      showToast({ text: "Back in Runs.", item: null });
+      reload();
+    } catch (err) {
+      showToast({ text: err instanceof ApiError ? err.message : "That didn't work. Try again.", item: null, error: true });
+    }
+  }
 
   async function applyAll() {
     let sent = 0;
@@ -258,12 +267,32 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
           )}
         </div>
       )}
+      {!batch && (
+        <button
+          type="button"
+          aria-pressed={showRemovedRuns}
+          onClick={() => onNavigate({ name: "runs" }, showRemovedRuns ? { replace: true } : { query: { removed: "1" }, replace: true })}
+          className="self-start rounded-md px-1 py-1 text-[13px] text-muted transition-colors hover:text-ink"
+        >
+          {showRemovedRuns ? "Back to Runs" : "Show removed"}
+        </button>
+      )}
       {worker.state === "paused_manual" && <Notice tone="warn">Paused while a manual Claude session runs. Queued runs start when it ends.</Notice>}
       {!worker.stale && <WorkerLine worker={worker} />}
       {worker.stale && <Notice tone="warn">Worker offline. Queued runs won't start until the claude-code container is back up.</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       {batch && <Recap runs={runs} onNavigate={onNavigate} />}
-      {queryPending ? (
+      {showRemovedRuns ? (
+        runs.length === 0 ? (
+          <EmptyState title="Nothing removed" hint="Runs you remove from Runs show up here." icon={<Play width={22} height={22} />} />
+        ) : (
+          <RunList
+            runs={runs}
+            onNavigate={onNavigate}
+            onRestore={(id) => void onRestore(id)}
+          />
+        )
+      ) : queryPending ? (
         error ? null : <Loading label={searching ? "Searching runs" : "Loading runs"} />
       ) : searching ? (
         <SearchResults
@@ -294,12 +323,12 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
           )}
         </>
       )}
-      {toast && <UndoToast text={toast.text} error={toast.error} onUndo={toast.item ? undoRemove : undefined} />}
+      {toast && <UndoToast text={toast.text} error={toast.error} onUndo={toast.item || toast.undoRun !== undefined ? undoRemove : undefined} />}
     </div>
   );
 }
 
-function RunList({ runs, onNavigate }: { runs: Run[]; onNavigate: Navigate }) {
+function RunList({ runs, onNavigate, onRestore }: { runs: Run[]; onNavigate: Navigate; onRestore?: (id: number) => void }) {
   return (
     <ul className="flex flex-col gap-2">
       {runs.map((r) => (
@@ -321,6 +350,15 @@ function RunList({ runs, onNavigate }: { runs: Run[]; onNavigate: Navigate }) {
               <RunStatusPill status={r.status} fit={r.fit} stopping={!!r.cancel_requested_at} />
             </span>
           </button>
+          {onRestore && (
+            <button
+              type="button"
+              onClick={() => onRestore(r.id)}
+              className="h-10 shrink-0 rounded-md px-2.5 text-[13px] font-medium text-accent-ink hover:bg-elevated"
+            >
+              Restore
+            </button>
+          )}
           {safeHttpUrl(r.posting_url) && (
             <a
               href={safeHttpUrl(r.posting_url) ?? undefined}
@@ -384,7 +422,7 @@ function Recap({ runs, onNavigate }: { runs: Run[]; onNavigate: Navigate }) {
   const done = runs.filter((r) => r.status === "done");
   const skipped = runs.filter((r) => r.status === "skipped");
   const failed = runs.filter((r) => r.status === "failed");
-  const pending = runs.filter(isActive).length;
+  const pending = runs.filter(runInFlight).length;
 
   const list = (title: string, items: Run[], extra: (r: Run) => string) =>
     items.length > 0 && (
