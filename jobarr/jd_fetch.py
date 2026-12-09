@@ -20,6 +20,9 @@ import ipaddress
 import json
 import logging
 import re
+import socket
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any, Optional
@@ -27,7 +30,6 @@ from urllib.parse import urlparse
 
 from . import feedlink, plugins
 from .html_text import strip_html
-from .http import get_text
 
 log = logging.getLogger(__name__)
 
@@ -170,24 +172,65 @@ def page_text(page: str) -> str:
     return strip_html(_NOISE_RE.sub(" ", page)).strip()
 
 
+def _blocked_ip(value: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(value.split("%", 1)[0])
+    except ValueError:
+        return True
+    return not ip.is_global
+
+
 def _blocked_host(url: str) -> bool:
-    """A link to this machine or a private network is never fetched."""
-    host = (urlparse(url).hostname or "").lower()
-    if host in ("localhost", "") or host.endswith((".local", ".internal")):
+    """A link to this machine or a private network is never fetched. The host name is
+    resolved, and every address it resolves to must be a public one."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return True
+    host = (parsed.hostname or "").lower()
+    if host in ("localhost", "") or host.endswith((".local", ".internal", ".lan", ".home.arpa")):
         return True
     try:
-        ip = ipaddress.ip_address(host)
+        ipaddress.ip_address(host)
+        return _blocked_ip(host)
     except ValueError:
-        return False
-    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+        pass
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except (OSError, UnicodeError):
+        return True
+    return not infos or any(_blocked_ip(info[4][0]) for info in infos)
+
+
+class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
+    """Every redirect hop is checked like the first link."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if _blocked_host(newurl):
+            raise urllib.error.URLError("redirect to a blocked address")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_CheckedRedirect)
+
+
+def _fetch_page(url: str) -> str:
+    from .http import _headers, _decode  # the same user agent and decoding as other fetches
+    req = urllib.request.Request(url, headers=_headers(None))
+    with _OPENER.open(req, timeout=FETCH_TIMEOUT) as resp:
+        if resp.status != 200:
+            raise RuntimeError(f"HTTP {resp.status}")
+        body = resp.read(MAX_PAGE_BYTES + 1)
+        charset = resp.headers.get_content_charset() or "utf-8"
+    if len(body) > MAX_PAGE_BYTES:
+        raise RuntimeError("page too large")
+    return _decode(body, charset)
 
 
 def fetch_url(row: Any, url: str) -> Fetched:
-    if urlparse(url).scheme not in ("http", "https") or _blocked_host(url):
+    if _blocked_host(url):
         return Fetched(reason="The link cannot be fetched")
     try:
-        page = get_text(url, timeout=FETCH_TIMEOUT, context=f"posting {urlparse(url).netloc}",
-                        max_bytes=MAX_PAGE_BYTES)
+        page = _fetch_page(url)
     except Exception as exc:  # noqa: BLE001 - a failed fetch means no text
         log.warning("jd fetch of %s failed: %s", urlparse(url).netloc, exc)
         return Fetched(reason="The posting could not be fetched")

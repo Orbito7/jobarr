@@ -31,7 +31,9 @@ def calls(monkeypatch):
         return fake.page
 
     fake.page = ""
-    monkeypatch.setattr(jd_fetch, "get_text", fake)
+    monkeypatch.setattr(jd_fetch, "_fetch_page", fake)
+    monkeypatch.setattr(jd_fetch.socket, "getaddrinfo",
+                        lambda host, port, *a, **k: [(2, 1, 6, "", ("93.184.216.34", port))])
     fake.seen = seen
     return fake
 
@@ -148,7 +150,9 @@ def test_fetch_failure_gives_placeholder(cfg, monkeypatch):
     def boom(url, **kw):
         raise RuntimeError("timed out")
 
-    monkeypatch.setattr(jd_fetch, "get_text", boom)
+    monkeypatch.setattr(jd_fetch, "_fetch_page", boom)
+    monkeypatch.setattr(jd_fetch.socket, "getaddrinfo",
+                        lambda host, port, *a, **k: [(2, 1, 6, "", ("93.184.216.34", port))])
     out = jd.extract_jd(_row(cfg), cfg)
     assert out.needs_paste and out.text == jd.PLACEHOLDER
     assert out.reason == "The posting could not be fetched"
@@ -209,3 +213,20 @@ def test_companies_match(a, b, same):
 ])
 def test_titles_match(a, b, same):
     assert jd_fetch.titles_match(a, b) is same
+
+
+def test_host_resolving_to_a_private_address_is_blocked(monkeypatch):
+    monkeypatch.setattr(jd_fetch.socket, "getaddrinfo",
+                        lambda host, port, *a, **k: [(2, 1, 6, "", ("10.0.0.7", port))])
+    assert jd_fetch._blocked_host("https://jobs.example.com/x")
+
+
+def test_redirect_to_a_private_address_is_refused(monkeypatch):
+    import urllib.error
+    import urllib.request
+    monkeypatch.setattr(jd_fetch.socket, "getaddrinfo",
+                        lambda host, port, *a, **k: [(2, 1, 6, "", ("127.0.0.1", port))])
+    handler = jd_fetch._CheckedRedirect()
+    req = urllib.request.Request("https://jobs.example.com/x")
+    with pytest.raises(urllib.error.URLError):
+        handler.redirect_request(req, None, 302, "Found", {}, "http://internal.example/")
