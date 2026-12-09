@@ -7,7 +7,8 @@ import { RunStatusPill } from "../components/RunStatusPill";
 import { Blocks, parseSections } from "../components/Markdown";
 import { ChevronLeft, FileDoc } from "../components/icons";
 import { safeHttpUrl } from "../lib/format";
-import { PROGRESS_POLL_MS } from "../lib/progress";
+import { runPollMs } from "../lib/progress";
+import { usePolling } from "../lib/usePolling";
 import { NextCard } from "../components/RunNextCard";
 import { RunJdEditor } from "../components/RunJdEditor";
 import {
@@ -161,21 +162,22 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
     };
   }, [id, active, load]);
 
-  // While autopilot is applying (progress reported, or the submit claimed), refresh every 3 s.
-  const applyingNow =
-    !!data &&
-    !data.run.user_status?.includes("applied") &&
-    data.run.autoapply !== "applied" &&
-    (!!data.run.autoapply_progress ||
-      data.run.autoapply_state === "queued" ||
-      data.run.autoapply_step === "submit-unconfirmed");
-  useEffect(() => {
-    if (!applyingNow) return;
-    const t = window.setInterval(() => {
-      if (!document.hidden) void load();
-    }, PROGRESS_POLL_MS);
-    return () => window.clearInterval(t);
-  }, [applyingNow, load]);
+  // Live: refetch every 3 s while the run or autopilot's apply is moving (writing answers, queued,
+  // applying), slowly while autopilot waits, and not at all once everything is terminal. Pauses
+  // while the tab is hidden. Quiet: a failed fetch backs off and keeps what is on screen, and an
+  // unchanged reply keeps the same object, so open editors and forms are left alone.
+  const pollDelay = runPollMs(data?.run);
+  const [, setTick] = useState(0); // an unchanged reply still re-renders, so "3 s ago" and "stuck" stay true
+  usePolling(
+    async (signal) => {
+      const d = await api.run(id, signal);
+      if (signal.aborted) return;
+      setData((prev) => (prev && JSON.stringify(prev) === JSON.stringify(d) ? prev : d));
+      setTick((t) => t + 1);
+    },
+    pollDelay,
+    [id],
+  );
 
   async function act(fn: () => Promise<{ run: { id: number } }>): Promise<boolean> {
     if (busy) return false;
@@ -292,6 +294,7 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
   const answerState = useApplicationAnswers(
     id,
     !!data && (data.result?.status === "done" || (data.run.held_questions?.length ?? 0) > 0),
+    data?.run.autoapply_state ?? "", // reload the written answers when autopilot's state moves on
   );
 
   if (error && !data) return <ErrorState message={error} onRetry={() => load()} />;

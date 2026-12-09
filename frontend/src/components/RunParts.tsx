@@ -96,7 +96,7 @@ export function LiveLog({ lines }: { lines: string[] }) {
 
 /** The run's saved application answers: load, edit, save one at a time. Shared by the
  *  What's next card (the form's open questions) and the Application answers section. */
-export function useApplicationAnswers(id: number, enabled: boolean) {
+export function useApplicationAnswers(id: number, enabled: boolean, refreshKey = "") {
   const [items, setItems] = useState<ApplicationAnswer[] | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState<string | null>(null);
@@ -111,7 +111,7 @@ export function useApplicationAnswers(id: number, enabled: boolean) {
       .then((r) => setItems(r.answers))
       .catch(() => setItems([]));
     return () => ctrl.abort();
-  }, [id, enabled]);
+  }, [id, enabled, refreshKey]);
 
   useEffect(() => {
     if (!saved) return;

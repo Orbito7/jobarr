@@ -13,7 +13,7 @@ interface State<T> {
 export function useAsync<T>(
   fetcher: (signal: AbortSignal) => Promise<T>,
   deps: unknown[],
-): State<T> & { reload: () => void } {
+): State<T> & { reload: () => void; refresh: (signal?: AbortSignal) => Promise<void> } {
   const [state, setState] = useState<State<T>>({
     data: null,
     error: null,
@@ -24,6 +24,16 @@ export function useAsync<T>(
   fetcherRef.current = fetcher;
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
+
+  // Quiet refetch for polling: no loading flag, no error state (a failure throws so the
+  // poller can back off), and the data object is kept when nothing changed.
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    const data = await fetcherRef.current(signal ?? new AbortController().signal);
+    if (signal?.aborted) return;
+    setState((s) =>
+      s.data !== null && JSON.stringify(s.data) === JSON.stringify(data) ? s : { data, error: null, loading: false },
+    );
+  }, []);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -46,5 +56,5 @@ export function useAsync<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce]);
 
-  return { ...state, reload };
+  return { ...state, reload, refresh };
 }

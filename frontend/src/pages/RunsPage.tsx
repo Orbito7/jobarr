@@ -7,16 +7,12 @@ import { safeHttpUrl } from "../lib/format";
 import { RunStatusPill } from "../components/RunStatusPill";
 import { External, Play, Search } from "../components/icons";
 import { RunsBoard } from "../components/RunsBoard";
-import { PROGRESS_POLL_MS } from "../lib/progress";
+import { runsPollMs, runInFlight } from "../lib/progress";
+import { usePolling, POLL_IDLE_MS } from "../lib/usePolling";
 import { buildBoard, type Act } from "../lib/runsBoard";
 
-const POLL_MS = 5000;
-const APPLY_POLL_MS = PROGRESS_POLL_MS; // while the extension reports progress
-const IDLE_POLL_MS = 20_000;
 const SEARCH_DEBOUNCE_MS = 250;
 const PAGE_RUNS = 100;
-
-const isActive = (r: Run) => r.status === "queued" || r.status === "running";
 
 export function formatWhen(ts: string): string {
   const t = Date.parse(ts);
@@ -69,8 +65,6 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
 
   const [fetched, setFetched] = useState<{ data: RunsResponse; q: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const timer = useRef<number | undefined>(undefined);
-  const ctrl = useRef<AbortController | null>(null);
   const [nonce, setNonce] = useState(0);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
 
@@ -146,51 +140,30 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
   const limit = limitState.key === queryKey ? limitState.value : PAGE_RUNS;
   const loadMore = () => setLimitState({ key: queryKey, value: limit + PAGE_RUNS });
 
-  // Refresh live: fast while something is queued or running, slower otherwise (autopilot
-  // and the extension change things too), paused while the tab is hidden, and right away
-  // when it comes back.
-  useEffect(() => {
-    let live = true;
-    let lastActive = false;
-    let applying = false;
-    const schedule = () => {
-      window.clearTimeout(timer.current);
-      if (live && !document.hidden) timer.current = window.setTimeout(tick, applying ? APPLY_POLL_MS : lastActive ? POLL_MS : IDLE_POLL_MS);
-    };
-    const tick = async () => {
-      ctrl.current?.abort();
-      ctrl.current = new AbortController();
+  // Refresh live: every 3 s while something is queued, running or in autopilot's hands, slowly
+  // otherwise (autopilot and the extension change things too), paused while the tab is hidden
+  // and fetched at once when it comes back. A failed refresh backs off quietly. Unchanged data
+  // keeps its object, so nothing re-renders.
+  const [, setTick] = useState(0); // an unchanged reply still re-renders, so ages ("3 s ago") stay true
+  usePolling(
+    async (signal) => {
       try {
-        const res = await api.runs(
-          batch,
-          ctrl.current.signal,
-          limit === PAGE_RUNS ? undefined : limit,
-          urlQ || undefined,
+        const res = await api.runs(batch, signal, limit === PAGE_RUNS ? undefined : limit, urlQ || undefined);
+        if (signal.aborted) return;
+        setFetched((prev) =>
+          prev && prev.q === urlQ && JSON.stringify(prev.data) === JSON.stringify(res) ? prev : { data: res, q: urlQ },
         );
-        if (!live) return;
-        setFetched({ data: res, q: urlQ });
         setError(null);
-        applying = !!res.autopilot_queued?.some((q) => q.progress);
-        lastActive = res.runs.some(isActive) || !!res.autopilot_queued?.length;
+        setTick((t) => t + 1);
       } catch (e) {
-        if (!live || (e instanceof DOMException && e.name === "AbortError")) return;
-        setError(e instanceof ApiError ? e.message : "Something went wrong.");
+        if (!signal.aborted) setError(e instanceof ApiError ? e.message : "Something went wrong.");
+        throw e;
       }
-      schedule();
-    };
-    const onVisible = () => {
-      if (document.hidden) window.clearTimeout(timer.current);
-      else tick();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    tick();
-    return () => {
-      live = false;
-      document.removeEventListener("visibilitychange", onVisible);
-      ctrl.current?.abort();
-      window.clearTimeout(timer.current);
-    };
-  }, [batch, urlQ, nonce, limit]);
+    },
+    runsPollMs(fetched?.data) ?? POLL_IDLE_MS,
+    [batch, urlQ, nonce, limit],
+    { immediate: true },
+  );
 
   // A new batch (or the first visit) starts from a blank page; later refreshes keep the old data on screen.
   useEffect(() => {
@@ -384,7 +357,7 @@ function Recap({ runs, onNavigate }: { runs: Run[]; onNavigate: Navigate }) {
   const done = runs.filter((r) => r.status === "done");
   const skipped = runs.filter((r) => r.status === "skipped");
   const failed = runs.filter((r) => r.status === "failed");
-  const pending = runs.filter(isActive).length;
+  const pending = runs.filter(runInFlight).length;
 
   const list = (title: string, items: Run[], extra: (r: Run) => string) =>
     items.length > 0 && (
