@@ -312,7 +312,8 @@ def create_extension_api(cfg: Config, reg=None) -> Blueprint:
         conn = runs.connect(cfg.runs.runs_db)
         try:
             keys = conn.execute(
-                "SELECT job_company, job_id FROM runs WHERE job_ats=? GROUP BY job_company, job_id"
+                "SELECT job_company, job_id FROM runs WHERE job_ats=? AND archived_at IS NULL"
+                " GROUP BY job_company, job_id"
                 " ORDER BY MAX(id) DESC", (source,)).fetchall()
             out = []
             for k in keys:

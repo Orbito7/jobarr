@@ -281,6 +281,14 @@ def set_progress(conn: sqlite3.Connection, source: str, job_id: str, step: str,
     return cur.rowcount > 0
 
 
+def is_claimed(row: Optional[dict]) -> bool:
+    """The extension claimed the submit and waits for the confirmation: held on its lock, but
+    in flight, not something the user has to act on."""
+    return bool(row) and row.get("status") == "held_up" \
+        and row.get("held_step") == SUBMIT_LOCK_STEP \
+        and row.get("last_error") == SUBMIT_CLAIMED_REASON
+
+
 def progress_of(row: Optional[dict]) -> Optional[dict]:
     """{step, detail, at} from a row, or None when nothing has been reported."""
     if not row or not row.get("progress_step") or row.get("status") not in ("pending", "held_up"):
@@ -554,6 +562,10 @@ def _state(cfg, conn, row: dict, stored, now: datetime) -> dict:
         return {**out, "state": "low_fit", "label": f"Skipped · low fit {fit}/10",
                 "reason": "low fit"}
     if st == "failed":
+        newest = runs.get_run(conn, js["run_id"]) if js["run_id"] is not None else None
+        if newest is not None and newest["status"] == "canceled":
+            return {**out, "state": "tailor_canceled", "label": "Tailoring canceled",
+                    "reason": "tailoring canceled"}
         return {**out, "state": "tailor_failed", "label": "Tailoring failed",
                 "reason": "tailoring failed"}
     if st == "ready":
@@ -584,7 +596,8 @@ def queue_state(cfg, conn: sqlite3.Connection, source: str, job_id: str, *,
     return _state(cfg, conn, row, _get_job(cfg, source, job_id), now or _now())
 
 
-STOPPED_STATES = ("low_fit", "tailor_failed")
+WAITING_STATES = ("tailoring", "answering", "retry_wait")
+STOPPED_STATES = ("low_fit", "tailor_failed", "tailor_canceled")
 
 
 def _warnings_hold(row: dict, qs: dict) -> bool:
@@ -625,7 +638,7 @@ def queue_view(cfg, conn: sqlite3.Connection, source: str, skip: frozenset = fro
         if row["status"] == "pending":
             answer_tasks.ensure(cfg, conn, source, jid, stored["company"])
         qs = _state(cfg, conn, row, stored, now)
-        ids = _ids(source, jid, stored, registry)
+        ids = _ids(source, jid, stored, reg)
         item = {**ids, "title": stored["title"], "organization": stored["company_name"],
                 "requested_at": row["requested_at"], "label": qs["label"]}
         if qs["state"] == "held_up":
@@ -633,8 +646,8 @@ def queue_view(cfg, conn: sqlite3.Connection, source: str, skip: frozenset = fro
                          "step": row.get("held_step"), "warnings": _warnings_hold(row, qs)})
         elif row["status"] != "pending":
             continue
-        elif qs["state"] in ("tailoring", "answering"):
-            waiting.append(item)
+        elif qs["state"] in WAITING_STATES:
+            waiting.append({**item, "state": qs["state"]})
         elif qs["state"] in HELD_STATES:
             needs.append({**item, "run_id": qs["run_id"], "reason": HELD_STATES[qs["state"]]})
         elif qs["state"] in STOPPED_STATES:
@@ -685,7 +698,7 @@ def needs_answers(cfg, conn: sqlite3.Connection, limit: int = 50, registry=None)
     return out
 
 
-QUEUED_STATES = ("queued", "tailoring", "answering", "retry_wait")
+QUEUED_STATES = ("queued", "tailoring", "answering", "retry_wait", "applying")
 
 
 def queued(cfg, conn: sqlite3.Connection, limit: int = 50, registry=None) -> list[dict]:
@@ -698,7 +711,8 @@ def queued(cfg, conn: sqlite3.Connection, limit: int = 50, registry=None) -> lis
     out = []
     for r in conn.execute(
             "SELECT * FROM autopilot WHERE status='pending'"
-            " ORDER BY requested_at ASC, job_id ASC"):
+            " OR (status='held_up' AND held_step=? AND last_error=?)"
+            " ORDER BY requested_at ASC, job_id ASC", (SUBMIT_LOCK_STEP, SUBMIT_CLAIMED_REASON)):
         if len(out) >= limit:
             break
         r = dict(r)
@@ -706,15 +720,17 @@ def queued(cfg, conn: sqlite3.Connection, limit: int = 50, registry=None) -> lis
         if stored is None or stored.get("user_status") in ("applied", "ignored"):
             continue
         qs = _state(cfg, conn, r, stored, now)
-        if qs["state"] not in QUEUED_STATES:
+        claimed = is_claimed(r)
+        state = "applying" if claimed else qs["state"]
+        if state not in QUEUED_STATES:
             continue
         out.append({
-            **_ids(r["source"], r["job_id"], stored, registry),
+            **_ids(r["source"], r["job_id"], stored, reg),
             "run_id": qs["run_id"], "title": stored["title"],
-            "organization": stored["company_name"], "state": qs["state"],
+            "organization": stored["company_name"], "state": state,
             "label": qs["label"], "retry_at": qs["retry_at"],
             "url": _apply_url(reg, r["source"], stored),
-            "progress": progress_of(r) if qs["state"] == "queued" else None,
+            "progress": progress_of(r) if state in ("queued", "applying") else None,
         })
     return out
 
@@ -736,6 +752,8 @@ def attention(cfg, conn: sqlite3.Connection, limit: int = 50, registry=None) -> 
         # the user finished it some other way
         if stored is not None and stored.get("user_status") in ("applied", "ignored"):
             continue
+        if is_claimed(r):  # the extension is submitting it: in flight, listed under applying
+            continue
         qs = _state(cfg, conn, r, stored, now)
         status, error = r["status"], r["last_error"]
         if status == "pending":
@@ -753,6 +771,7 @@ def attention(cfg, conn: sqlite3.Connection, limit: int = 50, registry=None) -> 
             "title": stored["title"] if stored else "",
             "organization": stored["company_name"] if stored else "",
             "warnings": _warnings_hold(r, qs), "step": r.get("held_step"),
+            "held_questions": held_questions(r),
         })
     return out
 
