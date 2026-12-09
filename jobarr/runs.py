@@ -121,6 +121,7 @@ _ADDED = (
     ("runs", "footer", "INTEGER"),  # NULL on rows from before the per-application footer
     ("runs", "change_request", "TEXT"),  # what the user asked to change; NULL when none
     ("runs", "cancel_requested_at", "TEXT"),  # set while running: the worker stops the run
+    ("runs", "archived_at", "TEXT"),  # set when the user removed the run from Runs (Undo clears it)
 )
 
 
@@ -215,11 +216,11 @@ def _like(term: str) -> str:
 
 def list_runs(
     conn: sqlite3.Connection, batch_id: Optional[str] = None, limit: int = 100,
-    q: Optional[str] = None,
+    q: Optional[str] = None, archived: bool = False,
 ) -> list[dict]:
-    """Newest first. `q` keeps the runs whose company and title together contain every word
+    """Newest first. Removed (archived) runs are left out; `archived` lists only those. `q` keeps the runs whose company and title together contain every word
     of it (case-insensitive, literal), or whose id it names (`42` or `#42`)."""
-    sql, args = "SELECT * FROM runs WHERE 1=1", []
+    sql, args = "SELECT * FROM runs WHERE archived_at IS " + ("NOT NULL" if archived else "NULL"), []
     if batch_id is not None:
         sql += " AND batch_id=?"
         args.append(batch_id)
@@ -310,7 +311,7 @@ def latest_by_job(conn: sqlite3.Connection) -> dict:
     out: dict = {}
     cur = conn.execute(
         "SELECT * FROM runs WHERE job_ats IS NOT NULL AND job_company IS NOT NULL"
-        " AND job_id IS NOT NULL ORDER BY id ASC"
+        " AND job_id IS NOT NULL AND archived_at IS NULL ORDER BY id ASC"
     )
     for r in cur.fetchall():
         out[(r["job_ats"], r["job_company"], r["job_id"])] = dict(r)
@@ -400,6 +401,21 @@ def cancel_run(conn: sqlite3.Connection, run_id: int) -> Optional[str]:
         conn.execute("ROLLBACK")
         raise
     return outcome
+
+
+ARCHIVABLE = ("failed", "canceled", "skipped")
+
+
+def archive_run(conn: sqlite3.Connection, run_id: int, archived: bool = True) -> bool:
+    """Removes a run from the Runs page (or brings it back). Only the row is marked; its files
+    stay. False when the run is missing, not in a state that allows it, or already in the
+    wanted state."""
+    stamp = _now() if archived else None
+    cond = "archived_at IS NULL" if archived else "archived_at IS NOT NULL"
+    status = f" AND status IN ({','.join('?' * len(ARCHIVABLE))})" if archived else ""
+    cur = conn.execute(f"UPDATE runs SET archived_at=? WHERE id=? AND {cond}{status}",
+                       (stamp, run_id, *(ARCHIVABLE if archived else ())))
+    return cur.rowcount == 1
 
 
 def cancel_requested(conn: sqlite3.Connection, run_id: int) -> bool:

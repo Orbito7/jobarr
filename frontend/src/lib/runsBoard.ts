@@ -11,6 +11,7 @@ export type Act =
   | { t: "autopilot"; source: string; jobId: string }
   | { t: "requeue"; source: string; jobId: string }
   | { t: "rerun"; runId: number }
+  | { t: "archive"; runId: number; name: string }
   | { t: "looksFine"; runId: number }
   | { t: "markApplied"; source: string; company: string; jobId: string }
   | { t: "remove"; source: string; company: string; jobId: string; name: string }
@@ -40,6 +41,9 @@ export interface Board {
 }
 
 export const SELECT_CAP = 25;
+
+// Runs the user can remove from Runs (the API refuses the rest).
+const ARCHIVABLE: string[] = ["failed", "canceled", "skipped"];
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -182,7 +186,10 @@ export function buildBoard(
       status: r.error ? `Failed: ${r.error}` : "Failed",
       runId: r.id,
       action: { label: "Retry", act: { t: "rerun", runId: r.id } },
-      menu: [{ label: "Open run", act: { t: "open", runId: r.id } }],
+      menu: [
+        { label: "Open run", act: { t: "open", runId: r.id } },
+        { label: "Remove from Runs", act: { t: "archive", runId: r.id, name: r.title } },
+      ],
     });
   }
 
@@ -253,7 +260,12 @@ export function buildBoard(
       status: r.history ? `${historyTag(r)}, ${when}` : `${capitalize(r.status)}, ${when}`,
       runId: r.id,
       action: { label: "Open", act: { t: "open", runId: r.id } },
-      menu: [],
+      menu: ARCHIVABLE.includes(r.status)
+        ? [
+            { label: "Open run", act: { t: "open", runId: r.id } },
+            { label: "Remove from Runs", act: { t: "archive", runId: r.id, name: r.title } },
+          ]
+        : [],
     });
   }
 

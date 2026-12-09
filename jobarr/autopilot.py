@@ -660,7 +660,7 @@ def needs_answers(cfg, conn: sqlite3.Connection, limit: int = 50, registry=None)
     st = {k: r["status"] for k, r in rows(conn).items()}
     keys = conn.execute(
         "SELECT job_ats, job_company, job_id FROM runs"
-        " WHERE job_ats IN (SELECT DISTINCT source FROM autopilot)"
+        " WHERE job_ats IN (SELECT DISTINCT source FROM autopilot) AND archived_at IS NULL"
         " GROUP BY job_ats, job_company, job_id ORDER BY MAX(id) DESC LIMIT ?",
         (limit,)).fetchall()
     out = []

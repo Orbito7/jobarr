@@ -27,7 +27,7 @@ def ready_to_apply(cfg, runs_conn: sqlite3.Connection, limit: int = 100) -> list
     registry = plugins.current()
     keys = runs_conn.execute(
         "SELECT job_ats, job_company, job_id FROM runs WHERE job_ats IS NOT NULL"
-        " AND job_company IS NOT NULL AND job_id IS NOT NULL"
+        " AND job_company IS NOT NULL AND job_id IS NOT NULL AND archived_at IS NULL"
         " GROUP BY job_ats, job_company, job_id ORDER BY MAX(id) DESC LIMIT ?", (limit,),
     ).fetchall()
     jobs = db.read_conn(cfg.db_path)
