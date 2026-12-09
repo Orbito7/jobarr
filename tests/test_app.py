@@ -184,6 +184,41 @@ def test_src_filter_by_adapter_key_and_boards(client_with_demo, cfg):
     assert {r["ats"] for r in get("all")["rows"]} == {"demo", "greenhouse"}
     d = get("nope")  # not a loaded adapter: all
     assert d["state"]["src"] == "all" and len(d["rows"]) == 2
+    assert d["state"]["src_all"] is True and d["state"]["src_selected"] == ["all"]
+
+
+def test_src_filter_supports_multiple_sources(cfg):
+    import json
+    from jobarr.app import create_app
+    from tests.conftest import with_adapter
+
+    with_adapter(cfg, "alpha")
+    both = with_adapter(cfg, "beta")
+    for ats in ("alpha", "beta"):
+        insert_job(cfg, ats=ats, company="acme", job_id="1", title="SWE Intern",
+                   raw=json.dumps({"description": "JD"}))
+    insert_job(cfg, ats="greenhouse", company="acme", job_id="2", title="SWE Intern")
+    c = create_app(both).test_client()
+
+    # two adapter keys at once
+    d = c.get("/api/jobs?within=all&use_filters=0&us=all&src=alpha&src=beta").get_json()
+    assert {r["ats"] for r in d["rows"]} == {"alpha", "beta"}
+    assert d["state"]["src_selected"] == ["alpha", "beta"]
+    assert d["state"]["src_all"] is False
+
+    # adapter + boards
+    d = c.get("/api/jobs?within=all&use_filters=0&us=all&src=alpha&src=boards").get_json()
+    assert {r["ats"] for r in d["rows"]} == {"alpha", "greenhouse"}
+    assert d["state"]["src_selected"] == ["alpha", "boards"]
+
+    # unknown value alongside a valid one is ignored; "all" resets to everything
+    d = c.get("/api/jobs?within=all&use_filters=0&us=all&src=beta&src=nope").get_json()
+    assert {r["ats"] for r in d["rows"]} == {"beta"}
+    assert d["state"]["src_selected"] == ["beta"]
+
+    d = c.get("/api/jobs?within=all&use_filters=0&us=all&src=alpha&src=all").get_json()
+    assert {r["ats"] for r in d["rows"]} == {"alpha", "beta", "greenhouse"}
+    assert d["state"]["src_all"] is True
 
 
 def test_filters_yml_applies_when_the_adapter_says_so(cfg):
@@ -301,3 +336,56 @@ def test_config_autopilot_is_false_when_no_source_autopilots(cfg, tmp_path):
     assert c["autopilot"] is False
 
 
+
+
+# ---------------------------------------------------------------- boards
+def _board_app(cfg, apply_key=None):
+    from jobarr.app import create_app
+    from tests.conftest import with_adapter
+    if apply_key:
+        cfg = with_adapter(cfg, apply_key)
+    insert_job(cfg, ats="greenhouse", job_id="1", url="https://job-boards.greenhouse.io/a/jobs/1")
+    insert_job(cfg, ats="simplify", job_id="2", url="https://jobs.lever.co/a/2")
+    insert_job(cfg, ats="simplify", job_id="3", url="https://example.com/3")
+    insert_job(cfg, ats="workday", job_id="4", url="https://a.wd1.myworkdayjobs.com/x")
+    return create_app(cfg).test_client()
+
+
+def _jobs(c, query=""):
+    return c.get(f"/api/jobs?within=all&use_filters=0&us=all{query}").get_json()
+
+
+def test_jobs_rows_carry_board(cfg):
+    d = _jobs(_board_app(cfg))
+    assert {r["job_id"]: r["board"] for r in d["rows"]} == {
+        "1": "greenhouse", "2": "lever", "3": "other", "4": "workday"}
+    assert d["state"]["board_all"] is True and d["state"]["board_selected"] == ["all"]
+    assert d["state"]["ready"] is False
+
+
+def test_board_filter(cfg):
+    c = _board_app(cfg)
+    ids = lambda q: {r["job_id"] for r in _jobs(c, q)["rows"]}  # noqa: E731
+    assert ids("&board=lever") == {"2"}
+    assert ids("&board=lever&board=workday") == {"2", "4"}
+    assert ids("&board=lever&board=nope") == {"2"}
+    assert ids("&board=nope") == {"1", "2", "3", "4"}
+    assert ids("&board=all") == {"1", "2", "3", "4"}
+    st = _jobs(c, "&board=lever&board=workday&board=nope")["state"]
+    assert st["board_selected"] == ["lever", "workday"] and st["board_all"] is False
+    assert _jobs(c, "&board=nope")["state"]["board_selected"] == ["all"]
+
+
+def test_autopilot_ready_needs_an_apply_plugin_for_the_board(cfg):
+    plain = _jobs(_board_app(cfg))
+    assert not any(r["autopilot_ready"] for r in plain["rows"])
+
+
+def test_autopilot_ready_and_ready_filter(tmp_path_factory, cfg):
+    c = _board_app(cfg, apply_key="greenhouse")
+    d = _jobs(c)
+    ready = {r["job_id"]: r["autopilot_ready"] for r in d["rows"]}
+    assert ready == {"1": True, "2": False, "3": False, "4": False}
+    d = _jobs(c, "&ready=1")
+    assert {r["job_id"] for r in d["rows"]} == {"1"} and d["state"]["ready"] is True
+    assert _jobs(c, "&ready=1&board=lever")["rows"] == []

@@ -9,9 +9,9 @@ from jobarr.plugins import CORE_SECTIONS, RESERVED_KEYS
 ROOT = Path(__file__).resolve().parents[1]
 DOC = (ROOT / "docs/plugins.md").read_text()
 
-CONTRACT_MEMBERS = ["api", "key", "label", "autopilot", "migrate", "ingest", "describe",
+CONTRACT_MEMBERS = ["api", "key", "label", "autopilot", "extends", "migrate", "ingest", "describe",
                     "clean_title", "prompt_notes", "review_warnings", "requires_footer", "footer_aliases", "uses_filters", "hints",
-                    "web.blueprint", "detect", "fetch", "job_text", "needs_target", "default_urls"]
+                    "setup_issues", "apply_url", "web.blueprint", "detect", "fetch", "job_text", "needs_target", "default_urls"]
 BOARD_RECIPE = ["detect", "fetch", "job_text", "needs_target", "PartialFetch"]
 # The fields of Job, in the order of the dataclass.
 JOB_FIELDS = ["ats", "company", "company_name", "job_id", "title", "location", "url", "posted_at", "raw"]

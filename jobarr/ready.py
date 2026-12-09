@@ -20,7 +20,7 @@ _DONE_WITH = ("applied", "ignored")
 
 def ready_to_apply(cfg, runs_conn: sqlite3.Connection, limit: int = 100) -> list[dict]:
     """Newest first: {run_id, ats, source, company, job_id, ref, title, company_name, url,
-    posting_id, fit, finished_at, open_questions, autoapply, last_error}. `ref` and
+    posting_id, fit, finished_at, open_questions, autoapply, last_error, autopilot_ready}. `ref` and
     `posting_id` (the same as job_id, kept until the screens move) only for a job whose
     source is a loaded extension source."""
     rows = autopilot.rows(runs_conn)
@@ -47,6 +47,8 @@ def ready_to_apply(cfg, runs_conn: sqlite3.Connection, limit: int = 100) -> list
             run = runs_conn.execute("SELECT fit, finished_at FROM runs WHERE id=?",
                                     (state["run_id"],)).fetchone()
             loaded = registry.get(key[0])
+            from .api import _board_info  # late: api imports a lot
+            _, ap_ready = _board_info(job, loaded, plugins.apply_url(loaded, job), registry)
             out.append({
                 "run_id": state["run_id"], "ats": key[0], "source": key[0], "company": key[1],
                 "job_id": key[2], "ref": plugins.describe(loaded, job)["ref"],
@@ -56,6 +58,7 @@ def ready_to_apply(cfg, runs_conn: sqlite3.Connection, limit: int = 100) -> list
                 "open_questions": state["open_questions"],
                 "autoapply": auto["status"] if auto else None,
                 "last_error": auto["last_error"] if auto else None,
+                "autopilot_ready": ap_ready,
             })
         return out
     finally:

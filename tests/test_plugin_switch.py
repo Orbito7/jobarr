@@ -118,5 +118,5 @@ def test_config_lists_plugins_with_abilities(cfg, builtins):
     by = {p["key"]: p for p in d["plugins"]}
     assert list(by) == list(plugins.BUILTIN)
     assert by["ashby"] == {"key": "ashby", "label": by["ashby"]["label"], "builtin": True,
-                           "enabled": False, "abilities": ["board"]}
+                           "enabled": False, "abilities": ["board"], "issues": []}
     assert by["greenhouse"]["enabled"] is True

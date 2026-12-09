@@ -9,6 +9,7 @@ import importlib.util
 import logging
 import re
 import sys
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -42,6 +43,7 @@ class Loaded:
     package: str = ""  # the module name its package was imported under (for its `web`)
     builtin: bool = False
     folder: str = ""  # the add-on folder name; "" for a built-in
+    companion: Optional["Loaded"] = None  # an external plug-in that `extends` this built-in
 
 
 @dataclass
@@ -73,12 +75,18 @@ def is_board(loaded: Loaded) -> bool:
 
 
 def is_extension(loaded: Loaded) -> bool:
-    return callable(getattr(loaded.plugin, "ingest", None))
+    """Takes jobs from the browser extension: it has `ingest`, or its companion does."""
+    return callable(getattr(loaded.plugin, "ingest", None)) or (
+        loaded.companion is not None and callable(getattr(loaded.companion.plugin, "ingest", None)))
 
 
 def is_apply(loaded: Loaded) -> bool:
-    """An extension source that asks for autopilot (`autopilot = True`; off by default)."""
-    return is_extension(loaded) and getattr(loaded.plugin, "autopilot", False) is True
+    """An extension source that asks for autopilot (`autopilot = True`; off by default),
+    on the plug-in itself or on its companion."""
+    return is_extension(loaded) and (
+        getattr(loaded.plugin, "autopilot", False) is True
+        or (loaded.companion is not None
+            and getattr(loaded.companion.plugin, "autopilot", False) is True))
 
 
 def uses_filters(loaded: Loaded) -> bool:
@@ -143,7 +151,19 @@ def _check(plugin) -> str | None:
     if not isinstance(aliases, (tuple, list)) or not all(
             isinstance(a, str) and FOOTER_ALIAS_RE.fullmatch(a) for a in aliases):
         return "Bad footer_aliases: plain file names ending in .png."
+    ext = getattr(plugin, "extends", None)
+    if ext is not None:
+        keys = (ext,) if isinstance(ext, str) else ext
+        if not isinstance(keys, (tuple, list)) or not keys or not all(
+                isinstance(k, str) and KEY_RE.match(k) for k in keys):
+            return "Bad extends: a built-in key, or a tuple/list of built-in keys."
     return None
+
+
+def extends_keys(plugin) -> tuple[str, ...]:
+    """The built-in keys a plug-in extends (its `extends`, as a tuple; () when none)."""
+    ext = getattr(plugin, "extends", None)
+    return (ext,) if isinstance(ext, str) else tuple(ext or ())
 
 
 def load(cfg, *, builtin: bool = True) -> Registry:
@@ -201,6 +221,18 @@ def load(cfg, *, builtin: bool = True) -> Registry:
             fail(folder.name, f"Import failed: {type(e).__name__}: {e}")
             continue
         add(folder.name, mod, False, folder.name)
+    # companions: an external plug-in with `extends` is wired onto each built-in it names
+    for ext in [x for x in reg.all() if not x.builtin and extends_keys(x.plugin)]:
+        for target in extends_keys(ext.plugin):
+            base = reg._by_key.get(target)
+            if base is None or not base.builtin:
+                fail(ext.folder or ext.key,
+                     f'extends "{target}", which is not a loaded built-in plug-in.')
+            elif base.companion is not None:
+                fail(ext.folder or ext.key,
+                     f'extends "{target}", which already has the companion "{base.companion.key}".')
+            else:
+                reg._by_key[target] = dataclasses.replace(base, companion=ext)
     # a plug-in the config asks for but that isn't there is an error, not silence
     failed = {e["name"] for e in reg.errors}
     for key in _configured(cfg):
@@ -247,6 +279,9 @@ def migrate(reg: Registry) -> None:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 del reg._by_key[loaded.key]
+                for k, base in list(reg._by_key.items()):  # a companion that is gone is detached
+                    if base.companion is not None and base.companion.key == loaded.key:
+                        reg._by_key[k] = dataclasses.replace(base, companion=None)
                 reason = f"Migration failed: {e}"
                 reg.errors.append({"name": loaded.key, "reason": reason})
                 log.warning("plugin %s not loaded: %s", loaded.key, reason)
@@ -300,9 +335,15 @@ def disabled(cfg) -> set[str]:
         return set()
 
 
-def enabled(cfg, key: str) -> bool:
-    """Whether the plug-in `key` is on. No row in the switch table means on."""
-    return key not in disabled(cfg)
+def enabled(cfg, key: str, loaded: Optional[Loaded] = None) -> bool:
+    """Whether the plug-in `key` is on. No row in the switch table means on. With a
+    `loaded` that has a companion, the companion must be on too."""
+    off = disabled(cfg)
+    if key in off:
+        return False
+    if loaded is None:
+        loaded = _current.get(key)
+    return loaded is None or loaded.companion is None or loaded.companion.key not in off
 
 
 def requires_footer(source) -> bool:
@@ -331,12 +372,55 @@ def footer_aliases(reg: Optional[Registry] = None) -> tuple[str, ...]:
 def call(loaded: Loaded, name: str, *args, default=None):
     """The adapter's optional method `name` called with args, or `default` when it has none."""
     fn = getattr(loaded.plugin, name, None)
+    if not callable(fn) and loaded.companion is not None:
+        fn = getattr(loaded.companion.plugin, name, None)
     return fn(*args) if callable(fn) else default
 
 
 def attr(loaded: Loaded, name: str, default=None):
     """The adapter's optional attribute (hints, requires_footer, ...), or `default`."""
-    return getattr(loaded.plugin, name, default)
+    missing = object()
+    got = getattr(loaded.plugin, name, missing)
+    if got is missing and loaded.companion is not None:
+        got = getattr(loaded.companion.plugin, name, missing)
+    return default if got is missing else got
+
+
+def setup_issues(loaded: Loaded, cfg) -> list[dict]:
+    """What the plug-in's optional `setup_issues(cfg)` reports as still to set up, as
+    [{"message", "link", "action"}] (link and action may be ""). [] when it has none, fails
+    or returns junk: a bad plug-in must not break Settings."""
+    try:
+        got = call(loaded, "setup_issues", cfg, default=[])
+    except Exception as e:  # noqa: BLE001
+        log.warning("plugin %s setup_issues failed: %s", loaded.key, e)
+        return []
+    out = []
+    for item in got if isinstance(got, (list, tuple)) else []:
+        if isinstance(item, dict) and isinstance(item.get("message"), str) and item["message"].strip():
+            link = item.get("link")
+            action = item.get("action")
+            out.append({"message": item["message"].strip(),
+                        "link": link if isinstance(link, str) and link.startswith("/") else "",
+                        "action": action.strip() if isinstance(action, str) else ""})
+    return out
+
+
+def apply_url(loaded: Optional[Loaded], job) -> Optional[str]:
+    """The adapter's `apply_url(job)` for a stored job (a jobs row or dict), an http(s) link
+    or None (no adapter, no hook, a failure or junk)."""
+    if loaded is None or job is None:
+        return None
+    if "extra" not in (job.keys() if hasattr(job, "keys") else ()):
+        job = stored_job(job)
+    try:
+        url = call(loaded, "apply_url", job, default=None)
+    except Exception as e:  # noqa: BLE001 - a bad adapter must not break a list
+        log.warning("plugin %s apply_url failed: %s", loaded.key, e)
+        return None
+    if isinstance(url, str) and url.strip().lower().startswith(("http://", "https://")):
+        return url.strip()
+    return None
 
 
 def stored_job(row) -> dict:

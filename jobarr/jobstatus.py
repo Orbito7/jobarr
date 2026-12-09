@@ -8,7 +8,7 @@ from typing import Any
 from . import applications as apps_mod, runs as runs_mod
 from .config import Config
 from .logutil import log_action
-from . import autopilot
+from . import autopilot, feedlink
 
 
 def set_job_status(cfg: Config, ats: str, company: str, job_id: str, value: str,
@@ -18,19 +18,36 @@ def set_job_status(cfg: Config, ats: str, company: str, job_id: str, value: str,
     Returns the status the job had before ("" when it had none or the job is unknown)."""
     from . import db  # lazy: the worker image has no jobwatch
 
+    twins = _twins(cfg, (ats, company, job_id))
+    main = twins[-1]  # the board job when linked: the tracker and autopilot know the job by it
     conn = db.read_conn(cfg.db_path)
     try:
-        before = db.get_job(conn, ats, company, job_id)
+        asked = db.get_job(conn, ats, company, job_id)
+        before = db.get_job(conn, *main)
     finally:
         conn.close()
-    db.update_user_status(cfg.db_path, ats, company, job_id, value)
-    log_action(cfg.log_path, "user_status", f"{ats}/{company}/{job_id} -> {value!r}")
+    for key in dict.fromkeys([(ats, company, job_id), *twins]):  # a feed job and its board twin match
+        db.update_user_status(cfg.db_path, *key, value)
+        log_action(cfg.log_path, "user_status", f"{key[0]}/{key[1]}/{key[2]} -> {value!r}")
     if value == "applied":
         _tracker_applied(cfg, before, via)
     elif before is not None and before["user_status"] == "applied":
-        _tracker_unapplied(cfg, ats, company, job_id)
-        _autopilot_unapplied(cfg, ats, job_id)
-    return (before["user_status"] or "") if before is not None else ""
+        _tracker_unapplied(cfg, *main)
+        _autopilot_unapplied(cfg, main[0], main[2])
+    return (asked["user_status"] or "") if asked is not None else ""
+
+
+def _twins(cfg: Config, key: tuple) -> list[tuple]:
+    """[feed key, board key] when `key` is either side of a feed link, else [key]."""
+    try:
+        conn = runs_mod.connect(cfg.runs.runs_db)
+        try:
+            row = feedlink.link_for(conn, *key)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - the mark itself must not depend on the link
+        row = None
+    return list(feedlink.keys_of(row)) if row else [key]
 
 
 def _tracker_applied(cfg: Config, row: Any, via: str) -> None:

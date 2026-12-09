@@ -15,6 +15,26 @@ FIELDS = ("full_name", "short_name", "email", "phone", "signoff", "links")
 KEY = "profile"
 REFRESH_KEY = "resume.refresh"  # "1" = the Resume page needs rebuilding from the Profile
 MAX_LINKS = 3
+# Optional application-form details (never needed for is_complete). Free text: (label, max length).
+FORM_TEXT = {"city": ("City", 60), "state": ("Province / State", 60), "country": ("Country", 60),
+             "postal_code": ("Postal / ZIP", 12), "school": ("School", 100), "degree": ("Degree", 100),
+             "school_start": ("School start date", 30), "grad_date": ("Graduation date", 30),
+             "major": ("Major / Discipline", 100), "education_level": ("Education level", 60),
+             "gpa": ("GPA", 20), "start_date": ("Earliest start date", 40),
+             "hear_about": ("How did you hear about us?", 100),
+             # Common questions the extension answers when a form asks.
+             "current_employer": ("Current employer", 100), "current_title": ("Current job title", 100),
+             "salary_expectation": ("Salary expectation", 100), "years_experience": ("Years of experience", 20),
+             "notice_period": ("Notice period", 60), "pronouns": ("Pronouns", 40)}
+FORM_YESNO = {"work_auth_ca": "Canada work authorization", "sponsorship_ca": "Canada sponsorship",
+              "work_auth_us": "US work authorization", "sponsorship_us": "US sponsorship"}
+# Common-question Yes/No answers, stored as "Yes", "No" or "" (not set), unlike the lowercase ones above.
+FORM_YESNO_CAP = {"onsite_ok": "Open to in-person / hybrid work", "relocate": "Willing to relocate",
+                  "previously_employed": "Previously worked at the company you're applying to",
+                  "age_18": "18 or older", "non_compete": "Bound by a non-compete or non-solicit",
+                  "ai_policy_ack": "Agree to companies' AI-use-in-application policy",
+                  "consent_ack": "Auto-accept privacy / data-processing consent boxes"}
+FORM_FIELDS = (*FORM_TEXT, *FORM_YESNO, *FORM_YESNO_CAP, "eeo_default")
 
 _URL_OK = re.compile(r"^[A-Za-z0-9:/._?=&+@-]*$")  # the set resume_tex._URL_OK allows
 _EMAIL_OK = re.compile(r"^[A-Za-z0-9@._+-]+$")
@@ -90,8 +110,25 @@ def validate(data: dict) -> dict:
         if not u.startswith(("http://", "https://")) or len(u) > 120 or not _URL_OK.match(u):
             raise ProfileError("links", "Each link must start with http:// or https://, "
                                "use only letters, digits and : / . _ ? = & + @ -, and be at most 120 characters.")
-    return {"full_name": full_name, "short_name": short, "email": email, "phone": phone,
-            "signoff": signoff, "links": links}
+    out = {"full_name": full_name, "short_name": short, "email": email, "phone": phone,
+           "signoff": signoff, "links": links}
+    for k, (label, hi) in FORM_TEXT.items():
+        out[k] = _line(k, label, _text(data, k), 0, hi)
+    for k, label in FORM_YESNO.items():
+        v = _text(data, k).lower()
+        if v not in ("", "yes", "no"):
+            raise ProfileError(k, f"{label} must be left blank, yes or no.")
+        out[k] = v
+    for k, label in FORM_YESNO_CAP.items():
+        v = _text(data, k).capitalize()
+        if v not in ("", "Yes", "No"):
+            raise ProfileError(k, f"{label} must be left blank, Yes or No.")
+        out[k] = v
+    eeo = _text(data, "eeo_default").lower()
+    if eeo not in ("", "decline"):
+        raise ProfileError("eeo_default", "Voluntary disclosures must be left blank or set to decline.")
+    out["eeo_default"] = eeo
+    return out
 
 
 def get(conn: sqlite3.Connection) -> Optional[dict]:
@@ -102,7 +139,11 @@ def get(conn: sqlite3.Connection) -> Optional[dict]:
         p = json.loads(raw)
     except ValueError:
         return None
-    return p if isinstance(p, dict) else None
+    if not isinstance(p, dict):
+        return None
+    for k in FORM_FIELDS:  # a Profile saved before the form details existed reads as blank
+        p.setdefault(k, "")
+    return p
 
 
 def _write(conn: sqlite3.Connection, new: dict) -> Optional[dict]:

@@ -13,8 +13,8 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Frontend (React/Vite SPA)
-frontend/node_modules/
+# Node / Frontend (React/Vite SPA)
+node_modules/
 frontend/dist/
 frontend/.vite/
 

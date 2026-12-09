@@ -15,9 +15,16 @@ from .resume_tex import FOOTER_FILE, fill, has_blocks
 TEMPLATE_REL = Path("prompts") / "letter-template.tex"
 
 
+AVAILABILITY_FACTS = ("start_date", "notice_period", "school_start", "grad_date")
+
+
 def profile_json(p: dict, footer: bool) -> str:
     data = {k: p.get(k, [] if k == "links" else "") for k in profile.FIELDS}
     data["footer"] = bool(footer)
+    # Facts the application answers may use for availability questions; only the ones set.
+    facts = {k: p[k] for k in AVAILABILITY_FACTS if isinstance(p.get(k), str) and p[k].strip()}
+    if facts:
+        data["availability"] = facts
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 

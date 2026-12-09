@@ -1,4 +1,4 @@
-"""`/api/plugins/<key>` and `/api/plugins/<key>/remove`: the Settings page's plug-in switch and
+"""`GET /api/plugins` (each plug-in with its setup issues), `/api/plugins/<key>` and `/api/plugins/<key>/remove`: the Settings page's plug-in switch and
 Remove. Behind the login. The switch lives in the job store (the feed database), which the
 web app, the worker and the poller all read. The app never deletes code: Remove turns an
 add-on off and names its folder."""
@@ -44,6 +44,11 @@ def create_plugins_api(cfg: Config) -> Blueprint:
 
     def _loaded(key: str):
         return current_app.config["ADAPTERS"].get(key)
+
+    @bp.get("")
+    def listing():
+        from .api import plugin_entries  # lazy: api imports a lot
+        return jsonify({"plugins": plugin_entries(cfg, current_app.config.get("ADAPTERS"))})
 
     @bp.post("/<key>")
     def switch(key: str):

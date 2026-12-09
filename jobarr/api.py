@@ -12,13 +12,13 @@ No write path, filter decision, logging, or safety guarantee changed.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from flask import Blueprint, current_app, jsonify, request
 
 from jobarr.feed.filters import Filters, apply as apply_filters, load_filters
 
-from . import autopilot, badges as badges_mod, plugins
+from . import autopilot, badges as badges_mod, boards as boards_mod, feedlink, plugins
 from . import applications as apps_mod, db, intake as intake_mod, profile as profile_mod, runs as runs_mod
 from .api_settings import feed_enabled
 from .config import Config
@@ -52,7 +52,7 @@ def _latest_runs(cfg: Config) -> dict:
     try:
         conn = runs_mod.connect(cfg.runs.runs_db)
         try:
-            return runs_mod.latest_by_job(conn)
+            return feedlink.fold_latest(conn, runs_mod.latest_by_job(conn))
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - annotation is best-effort
@@ -69,10 +69,47 @@ def _registry():
     return reg if reg is not None else plugins.current()
 
 
-def _job_out(r: Any, b: Any, latest: dict, auto: dict, reg) -> dict:
+def _board_info(r: Any, loaded: Any, link: Optional[str], reg) -> tuple[str, bool]:
+    """(board, autopilot_ready) for a row. The board comes from the job url, else the apply
+    link; ready means that board's plug-in in the registry takes autopilot."""
+    url = r["url"] if "url" in r.keys() else None
+    board = boards_mod.board_for(r["ats"], url)
+    if board == "other" and link:
+        url = link
+        board = boards_mod.board_for(r["ats"], link)
+    entry = reg.get(board) if board in boards_mod.AUTOPILOT_BOARDS else None
+    ready = entry is not None and plugins.is_apply(entry)
+    if ready and r["ats"] != board:
+        # a feed job: autopilot links it to the board's own job, so the link must name one
+        ready = feedlink.target_for(url) is not None
+    return board, ready
+
+
+def _feed_links(cfg: Config) -> dict:
+    """{feed job key: board job key} for each active feed link, or {} when the runs DB is
+    missing or unreadable."""
+    import os.path
+
+    if not os.path.isfile(cfg.runs.runs_db):
+        return {}
+    try:
+        conn = runs_mod.connect(cfg.runs.runs_db)
+        try:
+            feedlink.ensure_table(conn)
+            rows = conn.execute("SELECT * FROM feed_links WHERE undone_at IS NULL").fetchall()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - annotation is best-effort
+        return {}
+    return dict(feedlink.keys_of(dict(x)) for x in rows)
+
+
+def _job_out(r: Any, b: Any, latest: dict, auto: dict, reg, steps: Optional[dict] = None,
+             links: Optional[dict] = None) -> dict:
     """A jobs-list row: the job, its badges, latest run and JD availability. A job whose
     source is a loaded extension source also carries the plug-in's `ref` and ISO `deadline`, and its
     autopilot status (`autoapply`); `posting_id` (= job_id) stays until the screens move."""
+    steps = steps or {}
     d = _row_to_dict(r)
     d["badges"] = b.as_dict()
     run = latest.get((r["ats"], r["company"], r["job_id"]))
@@ -82,30 +119,41 @@ def _job_out(r: Any, b: Any, latest: dict, auto: dict, reg) -> dict:
     d["has_description"] = has_description(r)
     d["source"] = r["ats"]
     loaded = reg.get(r["ats"])
+    link = plugins.apply_url(loaded, r)
+    d["apply_url"] = link if link and link != d.get("url") else None
+    d["board"], d["autopilot_ready"] = _board_info(r, loaded, link, reg)
     described = plugins.describe(loaded, r)
     d["ref"], d["deadline"] = described["ref"], described["deadline"]
     owned = loaded is not None and plugins.is_extension(loaded)
     d["posting_id"] = r["job_id"] if owned else None
     d["autoapply"] = auto.get(r["ats"], {}).get(r["job_id"]) if owned else None
+    d["autoapply_step"] = steps.get(r["ats"], {}).get(r["job_id"]) if owned else None
+    native = (links or {}).get((r["ats"], r["company"], r["job_id"]))
+    if native is not None and not owned:
+        # a feed job sent to autopilot: its status lives on the board's job
+        d["autoapply"] = auto.get(native[0], {}).get(native[2])
+        d["autoapply_step"] = steps.get(native[0], {}).get(native[2])
     return d
 
 
-def _autoapply_statuses(cfg: Config, reg) -> dict:
-    """{source: {job_id: autopilot status}} for each loaded adapter, or {} when the runs DB
-    is missing or unreadable."""
+def _autoapply_statuses(cfg: Config, reg) -> tuple[dict, dict]:
+    """({source: {job_id: autopilot status}}, {source: {job_id: held step}}) for each loaded
+    adapter, or ({}, {}) when the runs DB is missing or unreadable."""
     import os.path
 
     keys = [x.key for x in reg.extension_sources()]
     if not keys or not os.path.isfile(cfg.runs.runs_db):
-        return {}
+        return {}, {}
     try:
         conn = runs_mod.connect(cfg.runs.runs_db)
         try:
-            return {k: autopilot.statuses(conn, k) for k in keys}
+            rows = {k: autopilot.rows_for(conn, k) for k in keys}
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - annotation is best-effort
-        return {}
+        return {}, {}
+    return ({k: {j: r["status"] for j, r in v.items()} for k, v in rows.items()},
+            {k: {j: r["held_step"] for j, r in v.items()} for k, v in rows.items()})
 
 
 def _saved_rows(cfg: Config, conn: Any) -> list[dict]:
@@ -113,13 +161,17 @@ def _saved_rows(cfg: Config, conn: Any) -> list[dict]:
     latest = _latest_runs(cfg)
     fy = load_filters(cfg.filters_path)
     reg = _registry()
-    auto = _autoapply_statuses(cfg, reg)
+    auto, steps = _autoapply_statuses(cfg, reg)
+    links = _feed_links(cfg)
     out = []
+    twins = set(links.values())
     for r in db.get_interested_jobs(conn):
+        if (r["ats"], r["company"], r["job_id"]) in twins:
+            continue
         run = latest.get((r["ats"], r["company"], r["job_id"]))
         if run and run["status"] in _SAVED_HIDING:
             continue
-        d = _job_out(r, badges_mod.compute(r, fy), latest, auto, reg)
+        d = _job_out(r, badges_mod.compute(r, fy), latest, auto, reg, steps, links)
         d["needs_description"] = d["has_description"] is False
         out.append(d)
     out.sort(key=lambda d: not d["needs_description"])  # stable: keeps newest-first
@@ -140,17 +192,24 @@ def _active_run_count(cfg: Config) -> int:
         conn.close()
 
 
+def plugin_entries(cfg: Config, reg=None) -> list[dict]:
+    """Each loaded plug-in as the Settings page shows it, with its setup `issues`."""
+    reg = reg if reg is not None else _registry()
+    off = plugins.disabled(cfg)
+    return [{"key": a.key, "label": a.label, "builtin": a.builtin,
+             "enabled": a.key not in off,
+             "abilities": [n for n, fn in (("board", plugins.is_board),
+                                           ("extension", plugins.is_extension),
+                                           ("apply", plugins.is_apply)) if fn(a)],
+             "issues": plugins.setup_issues(a, cfg)}
+            for a in reg.all()]
+
+
 def _sources(cfg: Config) -> dict:
     """/api/config's view of the loaded plug-ins: each extension source's key, label, hints and
     whether it autopilots; `autopilot` when any loaded one does; and why any plug-in didn't load."""
     reg = _registry()
-    off = plugins.disabled(cfg)
-    plugin_list = [{"key": a.key, "label": a.label, "builtin": a.builtin,
-                    "enabled": a.key not in off,
-                    "abilities": [n for n, fn in (("board", plugins.is_board),
-                                                  ("extension", plugins.is_extension),
-                                                  ("apply", plugins.is_apply)) if fn(a)]}
-                   for a in reg.all()]
+    plugin_list = plugin_entries(cfg, reg)
     sources = [{"key": a.key, "label": a.label,
                 "hints": dict(plugins.attr(a, "hints", None) or {}),
                 "autopilot": plugins.is_apply(a)} for a in reg.extension_sources()]
@@ -216,9 +275,23 @@ def create_api(cfg: Config) -> Blueprint:
 
             reg = _registry()
             owned = {x.key for x in reg.extension_sources()}  # sources the extension brings in
-            src = request.args.get("src", "all")
-            if src not in ("all", "boards") and src not in owned:
-                src = "all"
+            board_raw = request.args.getlist("board")
+            board_selected = list(dict.fromkeys(v for v in board_raw if v in boards_mod.BOARDS))
+            if not board_selected or "all" in board_raw:
+                board_selected = ["all"]
+            board_all = board_selected == ["all"]
+            ready = request.args.get("ready") == "1"
+            src_raw = request.args.getlist("src")
+            if not src_raw or "all" in src_raw:
+                src_selected = ["all"]
+            else:
+                src_selected = list(dict.fromkeys(
+                    v for v in src_raw if v == "boards" or v in owned
+                ))
+                if not src_selected:
+                    src_selected = ["all"]
+            src_all = src_selected == ["all"]
+            src = src_selected[0] if len(src_selected) == 1 else ",".join(src_selected)
 
             if "us" in request.args:
                 us_selected = request.args.getlist("us")
@@ -234,6 +307,10 @@ def create_api(cfg: Config) -> Blueprint:
             off = plugins.disabled(cfg)
             if off:
                 base_rows = [r for r in base_rows if r["ats"] not in off]
+            # the board's copy of a feed job sent to autopilot shows as the feed job
+            links = _feed_links(cfg)
+            twins = set(links.values())
+            base_rows = [r for r in base_rows if (r["ats"], r["company"], r["job_id"]) not in twins]
             total = len(base_rows)
             rows = base_rows
 
@@ -241,10 +318,24 @@ def create_api(cfg: Config) -> Blueprint:
             # and (always) for badge annotation.
             fy_badges = load_filters(cfg.filters_path)
 
-            if src == "boards":
-                rows = [r for r in rows if r["ats"] not in owned]
-            elif src != "all":
-                rows = [r for r in rows if r["ats"] == src]
+            if not src_all:
+                want_boards = "boards" in src_selected
+                want_keys = {v for v in src_selected if v != "boards"}
+                # a built-in board stays under "boards" even when a companion also takes its jobs
+                not_boards = {k for k in owned if not plugins.is_board(reg.get(k))}
+                rows = [
+                    r for r in rows
+                    if r["ats"] in want_keys or (want_boards and r["ats"] not in not_boards)
+                ]
+
+            if not board_all or ready:
+                kept_rows = []
+                for r in rows:
+                    loaded = reg.get(r["ats"])
+                    board, ok = _board_info(r, loaded, plugins.apply_url(loaded, r), reg)
+                    if (board_all or board in board_selected) and (ok or not ready):
+                        kept_rows.append(r)
+                rows = kept_rows
 
             if use_filters:
                 fy = load_filters(cfg.filters_path)
@@ -274,14 +365,14 @@ def create_api(cfg: Config) -> Blueprint:
             out = []
             red_count = 0
             latest = _latest_runs(cfg)
-            auto = _autoapply_statuses(cfg, reg)
+            auto, steps = _autoapply_statuses(cfg, reg)
             for r in rows:
                 b = badges_mod.compute(r, fy_badges)
                 if b.red_flags:
                     red_count += 1
                     if hide_red:
                         continue
-                out.append(_job_out(r, b, latest, auto, reg))
+                out.append(_job_out(r, b, latest, auto, reg, steps, links))
 
             companies = db.distinct_company_names(conn)
         finally:
@@ -302,8 +393,13 @@ def create_api(cfg: Config) -> Blueprint:
                 "use_filters": use_filters,
                 "hide_red": hide_red,
                 "src": src,
+                "src_selected": src_selected,
+                "src_all": src_all,
                 "us_selected": us_selected,
                 "us_all": us_all,
+                "board_selected": board_selected,
+                "board_all": board_all,
+                "ready": ready,
             },
         })
 

@@ -14,7 +14,7 @@ from typing import Optional
 
 from flask import Blueprint, jsonify, request, send_file
 
-from . import auth, autopilot, db, history, plugin_api, plugins, posting_links, intake as intake_mod, ready as ready_mod, run_queue as rq, followups, runs, runlog, settings
+from . import answer_memory, auth, autopilot, db, feedlink, freetext, history, plugin_api, plugins, posting_links, intake as intake_mod, ready as ready_mod, run_queue as rq, followups, runs, runlog, settings
 from .config import Config
 from .jd import store_pasted
 from .results import ResultError, validate_result
@@ -266,10 +266,13 @@ def create_runs_api(cfg: Config) -> Blueprint:
             reg = plugins.current()
             # jobs whose ready run waits for answers (autopilot won't apply them until then)
             needs = autopilot.needs_answers(cfg, conn, registry=reg)
+            # jobs autopilot will apply to on its own (queued, tailoring or waiting to retry)
+            queued = autopilot.queued(cfg, conn, registry=reg)
             # jobs autopilot handed to the user or gave up on
             attention = autopilot.attention(cfg, conn, registry=reg)
             # finished jobs the user still applies to by hand (handed-back ones move here)
             ready = ready_mod.ready_to_apply(cfg, conn)
+            ap_limit = autopilot.limit_state(conn)
         finally:
             conn.close()
         listed = {(r["source"], r["job_id"]) for r in ready}
@@ -279,8 +282,9 @@ def create_runs_api(cfg: Config) -> Blueprint:
         return jsonify({"runs": [{**run_dict(r), "history": why[r["id"]],
                                   "posting_url": urls[r["id"]]} for r in rows],
                         "has_more": has_more, "worker": worker,
-                        "needs_answers": needs, "autopilot_attention": attention,
-                        "ready_to_apply": ready})
+                        "needs_answers": needs, "autopilot_queued": queued,
+                        "autopilot_attention": attention,
+                        "ready_to_apply": ready, "autopilot_limit": ap_limit})
 
     def fetch(run_id: int) -> Optional[dict]:
         conn = runs.connect(cfg.runs.runs_db)
@@ -289,13 +293,69 @@ def create_runs_api(cfg: Config) -> Blueprint:
         finally:
             conn.close()
 
+    def apply_source(loaded, job) -> Optional[str]:
+        """The apply source (autopilot) the job belongs to: its own source, or for a feed job
+        whose posting is on Greenhouse, Lever or Ashby, that board."""
+        if loaded is None:
+            return None
+        if plugins.is_apply(loaded):
+            return loaded.key
+        target = feedlink.target_for(job.get("url")) if job else None
+        board = plugins.current().get(target["ats"]) if target else None
+        return board.key if board is not None and plugins.is_apply(board) else None
+
     def source_ref(row: dict) -> dict:
         """The run's source (its job's ats, None for a pasted job) and, when that source is a
-        loaded adapter, the job's short reference for the copy action."""
+        loaded adapter, the job's short reference for the copy action, its user status and (for an
+        apply source) its autopilot status."""
         source = row.get("job_ats")
         loaded = plugins.current().get(source) if source else None
         job = plugin_api.get_job(cfg, source, row["job_id"]) if loaded is not None else None
-        return {"source": source, "ref": plugins.describe(loaded, job)["ref"]}
+        link = plugins.apply_url(loaded, job)
+        out = {"source": source, "ref": plugins.describe(loaded, job)["ref"],
+               "apply_source": apply_source(loaded, job),
+               "apply_url": link,
+               "user_status": (job.get("user_status") or "") if job else None, "autoapply": None,
+               "autoapply_step": None, "autoapply_state": None, "autoapply_label": None,
+               "autoapply_retry_at": None, "applied_at": None, "held_questions": [],
+               "autoapply_progress": None}
+        if job is not None and plugins.is_apply(loaded):
+            conn = runs.connect(cfg.runs.runs_db)
+            try:
+                autorow = autopilot.get_row(conn, source, row["job_id"])
+            finally:
+                conn.close()
+            out["autoapply"] = autorow["status"] if autorow else None
+            out["autoapply_step"] = autorow["held_step"] if autorow else None
+            out["autoapply_progress"] = None
+            if autorow:
+                # why autopilot is (or isn't) applying now: the What's next card reads this
+                conn = runs.connect(cfg.runs.runs_db)
+                try:
+                    qs = autopilot.queue_state(cfg, conn, source, row["job_id"])
+                finally:
+                    conn.close()
+                if qs and (qs["state"] in autopilot.QUEUED_STATES
+                           or autorow["held_step"] == autopilot.SUBMIT_LOCK_STEP):
+                    out["autoapply_progress"] = autopilot.progress_of(autorow)
+                if qs:
+                    out["autoapply_state"] = qs["state"]
+                    out["autoapply_label"] = qs["label"]
+                    out["autoapply_retry_at"] = qs["retry_at"]
+                if autorow["status"] == "applied":
+                    out["applied_at"] = autorow["updated_at"]
+            held = autopilot.held_questions(autorow)
+            if held:
+                conn = runs.connect(cfg.runs.runs_db)
+                try:
+                    saved = freetext.latest_for_job(conn, str(runs_dir), source, row["job_id"])
+                finally:
+                    conn.close()
+                have = {answer_memory._key(i["question"]) for i in saved
+                        if i["answer"].strip() and not i["needs_user"]}
+                out["held_questions"] = [q for q in held
+                                         if answer_memory._key(q["question"]) not in have]
+        return out
 
     @bp.get("/<int:run_id>")
     def detail(run_id: int):
@@ -320,6 +380,66 @@ def create_runs_api(cfg: Config) -> Blueprint:
             and result.get("status") == "done" and newer is None,
             "superseded_by": newer,
         })
+
+    @bp.get("/<int:run_id>/application-answers")
+    def get_application_answers(run_id: int):
+        if fetch(run_id) is None:
+            return _err("Run not found.", 404)
+        items = freetext.load(str(runs_dir), run_id)
+        return jsonify({"ok": True, "answers": items or []})
+
+    @bp.put("/<int:run_id>/application-answers")
+    def put_application_answers(run_id: int):
+        """Save edits: body {"answers": [{"question", "answer"}]}. A question the run has is
+        changed (an empty answer turns it back into "you'll answer this one"); one it doesn't
+        have yet (a question the live form asked) is added, user-written, when the answer is
+        not empty."""
+        if (resp := disabled()) is not None:
+            return resp
+        if fetch(run_id) is None:
+            return _err("Run not found.", 404)
+        body = request.get_json(silent=True)
+        given = body.get("answers") if isinstance(body, dict) else None
+        if not isinstance(given, list):
+            return _err("Send an answers list.", 400)
+        edits = {}
+        for g in given:
+            if not isinstance(g, dict) or not isinstance(g.get("question"), str) \
+                    or not isinstance(g.get("answer"), str):
+                return _err("Each answer needs a question and an answer, both text.", 400)
+            if len(g["answer"]) > freetext.MAX_ANSWER:
+                return _err(f"An answer can be at most {freetext.MAX_ANSWER} characters.", 400)
+            if len(g["question"].strip()) > 500:
+                return _err("A question can be at most 500 characters.", 400)
+            edits[g["question"].strip()] = g["answer"].strip()
+        items = freetext.load(str(runs_dir), run_id)
+        if items is None:
+            if not any(edits.values()):
+                return _err("This run has no application answers.", 404)
+            items = []
+        changed = []
+        known = {it["question"] for it in items}
+        for q, a in edits.items():
+            if q and a and q not in known and len(items) < 100:
+                new = {"question": q, "answer": a, "needs_user": False, "edited": True}
+                items.append(new)
+                changed.append(new)
+        for it in items:
+            if it["question"] in edits and edits[it["question"]] != it["answer"]:
+                it["answer"] = edits[it["question"]]
+                it["edited"] = True
+                it["needs_user"] = not it["answer"]
+                changed.append(it)
+        freetext.save(str(runs_dir), run_id, items)
+        if any(it["answer"] for it in changed):
+            conn = runs.connect(cfg.runs.runs_db)
+            try:
+                for it in changed:
+                    if it["answer"]:
+                        answer_memory.remember(conn, it["question"], it["answer"], f"answer:{run_id}")
+            finally:
+                conn.close()
+        return jsonify({"ok": True, "answers": freetext.load(str(runs_dir), run_id)})
 
     @bp.get("/<int:run_id>/log")
     def log(run_id: int):

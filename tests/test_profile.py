@@ -204,3 +204,75 @@ def test_validate_stores_nothing(conn):
     with pytest.raises(profile.ProfileError) as e:
         profile.validate({**JORDAN, "email": "nope"})
     assert e.value.field == "email"
+
+
+# ------------------------------------------------- application form details (all optional)
+FORM = {"city": "Toronto", "state": "ON", "country": "Canada", "postal_code": "M5V 2T6",
+        "school": "Example University", "degree": "BSc Computer Science", "school_start": "Sep 2022", "grad_date": "May 2026",
+        "major": "Computer Science", "education_level": "Bachelor's", "gpa": "3.8 / 4.0",
+        "start_date": "May 2027", "hear_about": "LinkedIn",
+        "work_auth_ca": "yes", "sponsorship_ca": "no", "work_auth_us": "no", "sponsorship_us": "yes",
+        "eeo_default": "decline"}
+COMMON = {"current_employer": "Acme Co", "current_title": "Developer", "salary_expectation": "$25/hr",
+          "years_experience": "3", "notice_period": "2 weeks", "pronouns": "they/them",
+          "onsite_ok": "Yes", "relocate": "No", "previously_employed": "", "age_18": "Yes",
+          "non_compete": "No", "ai_policy_ack": "Yes", "consent_ack": "No"}
+
+
+def test_form_details_round_trip(conn):
+    new, _ = profile.save(conn, {**JORDAN, **FORM})
+    assert {k: new[k] for k in FORM} == FORM
+    assert {k: profile.get(conn)[k] for k in FORM} == FORM
+
+
+def test_form_details_default_blank_and_are_never_required(conn):
+    new, _ = profile.save(conn, JORDAN)
+    assert all(new[k] == "" for k in profile.FORM_FIELDS)
+    assert profile.is_complete(new)
+
+
+def test_a_profile_saved_before_the_form_details_still_reads(conn):
+    import json
+    from jobarr import settings
+    old = {"full_name": "Jordan Avery", "short_name": "Jordan", "email": "j@example.com",
+           "phone": "", "signoff": "", "links": []}
+    settings.ensure_table(conn)
+    settings.set_value(conn, profile.KEY, json.dumps(old))
+    got = profile.get(conn)
+    assert got["city"] == "" and got["eeo_default"] == "" and got["work_auth_us"] == ""
+    assert profile.is_complete(got)
+    # and the old shape re-validates, so a later save needs nothing new
+    assert profile.validate(old)["country"] == ""
+
+
+def test_form_details_are_trimmed_and_yes_no_is_case_insensitive():
+    v = profile.validate({**JORDAN, "city": "  Ottawa ", "work_auth_ca": "Yes", "eeo_default": None})
+    assert v["city"] == "Ottawa" and v["work_auth_ca"] == "yes" and v["eeo_default"] == ""
+
+
+@pytest.mark.parametrize("field,value", [
+    ("work_auth_ca", "maybe"), ("sponsorship_ca", "y"), ("work_auth_us", "true"),
+    ("sponsorship_us", 1), ("eeo_default", "yes"), ("eeo_default", "male"),
+    ("city", "x" * 61), ("postal_code", "x" * 13), ("school", "a\nb"), ("grad_date", ["May"]), ("school_start", "x" * 31), ("school_start", ["Sep"]),
+    ("major", "x" * 101), ("education_level", "x" * 61), ("gpa", "x" * 21),
+    ("start_date", "x" * 41), ("hear_about", "a\nb"),
+])
+def test_bad_form_details_are_refused_with_the_field(conn, field, value):
+    refused(conn, {**JORDAN, field: value}, field)
+
+
+def test_common_questions_round_trip_and_default_blank(conn):
+    new, _ = profile.save(conn, {**JORDAN, **COMMON})
+    assert {k: profile.get(conn)[k] for k in COMMON} == COMMON == {k: new[k] for k in COMMON}
+    assert all(k in profile.FORM_FIELDS for k in COMMON)
+    assert profile.validate({**JORDAN, "relocate": " yes "})["relocate"] == "Yes"
+    assert profile.validate(JORDAN)["consent_ack"] == ""
+
+
+@pytest.mark.parametrize("field,value", [
+    ("onsite_ok", "maybe"), ("relocate", "y"), ("age_18", 1), ("consent_ack", "true"),
+    ("current_employer", "x" * 101), ("current_title", "a\nb"), ("salary_expectation", "x" * 101),
+    ("years_experience", "x" * 21), ("notice_period", "x" * 61), ("pronouns", "x" * 41),
+])
+def test_bad_common_questions_are_refused_with_the_field(conn, field, value):
+    refused(conn, {**JORDAN, field: value}, field)
