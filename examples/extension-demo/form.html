@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Demo application form</title>
+  <style>
+    body { font: 15px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+    label { display: block; margin-top: 1rem; font-weight: 600; }
+    textarea, input[type=text] { width: 100%; box-sizing: border-box; }
+    .note { background: #fff6d6; padding: .5rem .75rem; border-radius: 6px; }
+    #status { margin-top: 1rem; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <p class="note">A demo form inside the extension. Nothing here is sent to any job site.
+    A real add-on would fill the page at <a id="posting" target="_blank" rel="noopener">the posting's link</a>.</p>
+  <h1 id="title">Loading</h1>
+  <form id="form">
+    <label for="name">Full name</label>
+    <input id="name" type="text" value="Demo Applicant">
+    <div id="answers"></div>
+    <label><input id="unknown" type="checkbox"> Pretend the form has a question autopilot cannot answer</label>
+    <label><input id="noconfirm" type="checkbox"> Pretend the site shows no confirmation after Submit</label>
+    <button id="submit" type="button" disabled>Submit</button>
+    <button id="cancel" type="button">Cancel</button>
+  </form>
+  <p id="status"></p>
+  <script src="form.js"></script>
+</body>
+</html>

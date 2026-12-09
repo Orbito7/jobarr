@@ -290,7 +290,8 @@ def test_app_loads_adapters(demo):
 def test_config_lists_sources(demo):
     from jobarr.app import create_app
     c = _config(create_app(demo))
-    assert c["sources"] == [{"key": "demo", "label": "Demo", "hints": {}, "autopilot": True}]
+    assert c["sources"] == [{"key": "demo", "label": "Demo", "hints": {"ref_label": "reference"},
+                             "autopilot": True}]
     assert c["autopilot"] is True and c["plugin_errors"] == []
 
 

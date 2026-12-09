@@ -1,0 +1,21 @@
+# The demo adapter for the Jobarr stack: mounts this folder, read-only, at /adapters/demo in the
+# web app, the worker and the feed (Jobarr's default adapters_dir is /adapters). Add it as a
+# second -f after Jobarr's own compose file:
+#
+#   docker compose -f deploy/compose.yaml -f examples/adapter-demo/demo/compose.demo.yml \
+#     --env-file .env up -d --remove-orphans
+#
+# Relative paths resolve against deploy/, the first file's folder. Set JOBARR_ADAPTERS_SRC in
+# .env to the absolute path of the folder that holds demo/ when it lives elsewhere.
+# JOBARR_EXTENSION_KEY is core's and already passed by deploy/compose.yaml.
+
+services:
+  jobarr:
+    volumes:
+      - ${JOBARR_ADAPTERS_SRC:-../examples/adapter-demo}/demo:/adapters/demo:ro
+  claude-code:
+    volumes:
+      - ${JOBARR_ADAPTERS_SRC:-../examples/adapter-demo}/demo:/adapters/demo:ro
+  feed:
+    volumes:
+      - ${JOBARR_ADAPTERS_SRC:-../examples/adapter-demo}/demo:/adapters/demo:ro
