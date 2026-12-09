@@ -1435,3 +1435,62 @@ assert "flask" not in [m for m, v in sys.modules.items() if v is not None]
 '''
     r = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+# ---- memory routing: each run gets only the facts it needs ----
+
+def _jd(cfg, text, name="acme"):
+    (Path(cfg.repo_path) / "jobs" / "inbox" / f"{name}.txt").write_text(text, encoding="utf-8")
+
+
+def test_memory_md_is_a_relevant_subset(cfg, conn, monkeypatch):
+    memory.add_fact(conn, "eligibility", "Authorised to work here.", "seed")
+    memory.add_fact(conn, "languages", "Writes Python daily.", "seed")
+    memory.add_fact(conn, "cloud", "No AWS experience.", "seed")
+    _jd(cfg, "We need someone strong in Python and Django.")
+    run = _claim(conn)
+    assert _go(cfg, conn, run, "done", monkeypatch) == "done"
+    md = (_out(cfg) / "memory.md").read_text()
+    assert "Authorised to work here." in md and "Writes Python daily." in md
+    assert "No AWS experience." not in md
+    assert "1 omitted" in md
+
+
+def test_memory_md_answers_only_with_form_questions(cfg, conn, monkeypatch):
+    memory.add_fact(conn, "answers", "Q: What is your notice period? A: Two weeks.", "answer:1")
+    _jd(cfg, "Barista wanted.")
+    run = _claim(conn)
+    _go(cfg, conn, run, "done", monkeypatch)
+    assert "notice period" not in (_out(cfg) / "memory.md").read_text()
+    out = _out(cfg)
+    out.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(worker, "_stage_form_questions", lambda c, r, o: [
+        {"question": "What notice period do you have?", "answer": "", "needs_user": False, "edited": False}])
+    run = _claim(conn, name="acme2")
+    run2 = dict(run, out_folder=run["out_folder"])
+    _go(cfg, conn, run2, "done", monkeypatch)
+    assert "notice period" in (Path(cfg.repo_path) / run["out_folder"] / "memory.md").read_text()
+
+
+def test_revise_memory_updates_see_all_facts_not_only_the_subset(cfg, conn, monkeypatch):
+    fid = memory.add_fact(conn, "cloud", "No AWS experience.", "seed")
+    memory.add_fact(conn, "data", "Knows SQL.", "seed")
+    _jd(cfg, "Barista wanted.")
+    monkeypatch.setenv("FAKE_MEMORY_UPDATES", json.dumps(
+        [{"op": "update", "id": fid, "fact": "Used AWS S3 once."},
+         {"op": "add", "topic": "data", "fact": "knows sql."}]))  # a duplicate of an omitted fact
+    run = _claim(conn, kind="revise", answers=[{"question": "AWS?", "answer": "S3 once"}])
+    assert _go(cfg, conn, run, "done", monkeypatch) == "done"
+    md = (_out(cfg) / "memory.md").read_text()
+    assert "No AWS experience." not in md and "Knows SQL." not in md  # both were omitted
+    assert sorted(f["fact"] for f in memory.list_facts(conn)) == ["Knows SQL.", "Used AWS S3 once."]
+
+
+def test_revise_keeps_facts_the_change_request_mentions(cfg, conn, monkeypatch):
+    memory.add_fact(conn, "other", "Volunteers teaching kids chess on weekends.", "seed")
+    memory.add_fact(conn, "other", "Collects stamps.", "seed")
+    _jd(cfg, "Barista wanted.")
+    run = _claim(conn, kind="revise", change_request="Add my chess volunteers experience")
+    _go(cfg, conn, run, "done", monkeypatch)
+    md = (_out(cfg) / "memory.md").read_text()
+    assert "chess" in md and "stamps" not in md

@@ -1,24 +1,39 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { AppConfig, RunDetailResponse } from "../lib/types";
 import { api, ApiError, runFileUrl } from "../lib/api";
 import type { Navigate } from "../lib/router";
 import { Loading, ErrorState, Notice, CopyButton } from "../components/ui";
 import { RunStatusPill } from "../components/RunStatusPill";
 import { Blocks, parseSections } from "../components/Markdown";
-import { Check, ChevronLeft, External, FileDoc } from "../components/icons";
+import { ChevronLeft, FileDoc } from "../components/icons";
 import { safeHttpUrl } from "../lib/format";
-import { formatWhen } from "./RunsPage";
+import { PROGRESS_POLL_MS } from "../lib/progress";
+import { NextCard } from "../components/RunNextCard";
+import {
+  ApplicationAnswersFold,
+  btn,
+  FinishedLog,
+  Fold,
+  LiveLog,
+  fieldCls,
+  primaryBtn,
+  useApplicationAnswers,
+} from "../components/RunParts";
+
+function formatWhen(ts: string): string {
+  const t = Date.parse(ts);
+  if (Number.isNaN(t)) return ts.slice(0, 16);
+  const mins = Math.floor((Date.now() - t) / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
 
 const LOG_MS = 3000;
 const REPREPARE_CONFIRM =
   "Prepare this job again from scratch? That's another ~15 minute run, and it adds a new tracker row.";
-
-const btn =
-  "inline-flex h-11 items-center justify-center gap-2 rounded-md border border-line bg-elevated px-4 text-[14px] font-medium text-ink transition-colors " +
-  "hover:border-raised hover:bg-raised active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:h-10 sm:text-[13px]";
-const primaryBtn =
-  "inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-[14px] font-semibold text-app transition-[filter,transform] " +
-  "hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:h-10 sm:text-[13px]";
 
 // Unsent answers and change request survive navigation and app switches;
 // per-device only. Older drafts were a bare array of answers.
@@ -57,7 +72,10 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
   const [change, setChange] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [marked, setMarked] = useState(false);
-  const logRef = useRef<HTMLPreElement>(null);
+  const [requested, setRequested] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [retried, setRetried] = useState(false);
+  const [heldError, setHeldError] = useState<string | null>(null);
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -84,6 +102,9 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
     setFormError(null);
     setBusy(false);
     setMarked(false);
+    setRequested(false);
+    setRetried(false);
+    setHeldError(null);
     load(ctrl.signal);
     return () => ctrl.abort();
   }, [id, load]);
@@ -137,10 +158,21 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
     };
   }, [id, active, load]);
 
+  // While autopilot is applying (progress reported, or the submit claimed), refresh every 3 s.
+  const applyingNow =
+    !!data &&
+    !data.run.user_status?.includes("applied") &&
+    data.run.autoapply !== "applied" &&
+    (!!data.run.autoapply_progress ||
+      data.run.autoapply_state === "queued" ||
+      data.run.autoapply_step === "submit-unconfirmed");
   useEffect(() => {
-    const el = logRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [lines]);
+    if (!applyingNow) return;
+    const t = window.setInterval(() => {
+      if (!document.hidden) void load();
+    }, PROGRESS_POLL_MS);
+    return () => window.clearInterval(t);
+  }, [applyingNow, load]);
 
   async function act(fn: () => Promise<{ run: { id: number } }>): Promise<boolean> {
     if (busy) return false;
@@ -226,10 +258,32 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
     try {
       await api.setStatus(r.job_ats, r.job_company, r.job_id, "applied");
       setMarked(true);
+      await load();
     } catch (e) {
       setNotice({ text: e instanceof ApiError ? e.message : "Couldn't mark it applied.", tone: "error" });
     }
   }
+
+  async function requestAutopilot() {
+    const r = data?.run;
+    if (!r?.job_ats || !r.job_id || busy) return;
+    setNotice(null);
+    try {
+      await api.requestAutopilot(r.job_ats, r.job_id);
+      setRequested(true);
+      await load();
+    } catch (e) {
+      setNotice({
+        text: e instanceof ApiError ? e.message : "Couldn't ask autopilot to apply.",
+        tone: "error",
+      });
+    }
+  }
+
+  const answerState = useApplicationAnswers(
+    id,
+    !!data && (data.result?.status === "done" || (data.run.held_questions?.length ?? 0) > 0),
+  );
 
   if (error && !data) return <ErrorState message={error} onRetry={() => load()} />;
   if (!data) return <Loading label="Loading run" />;
@@ -239,18 +293,192 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
   // reuse them), so its report_md is the earlier run's report, not its own.
   const previousReport = run.kind === "revise" && result?.status === "failed";
   const asking = can_answer && questions.length > 0;
-  const runSource = config.sources.find((s) => s.key === run.source);
+  const runSource = config.sources.find((s) => s.key === (run.apply_source ?? run.source));
   const fromJob = !!(run.job_ats && run.job_company && run.job_id);
-  const postingUrl = safeHttpUrl(result?.tracker_row?.["posting_id_or_url"]) ?? safeHttpUrl(run.posting_url);
+  const autoSource = run.apply_source ?? run.job_ats ?? "";
+  // offered for a source that autopilots, a job not applied or ignored, and not already queued
+  const canAutopilot =
+    fromJob &&
+    !!runSource?.autopilot &&
+    run.user_status !== "applied" &&
+    run.user_status !== "ignored" &&
+    run.autoapply !== "pending" &&
+    run.autoapply !== "applied" &&
+    run.autoapply_step !== "submit-unconfirmed";
+  const applyUrl = safeHttpUrl(run.apply_url);
+  const postingUrl = applyUrl ?? safeHttpUrl(result?.tracker_row?.["posting_id_or_url"]) ?? safeHttpUrl(run.posting_url);
 
-  // Honest notes lead the result; the report's own question list is dropped
-  // when the answer form below already shows the questions in full.
   const sections =
     typeof result?.report_md === "string" && result.report_md ? parseSections(result.report_md) : [];
   const honest = previousReport ? [] : sections.filter((s) => s.title && /honest/i.test(s.title));
+  // the report's own question list is dropped when the answer form already shows the questions in full
   const rest = sections.filter(
     (s) => !honest.includes(s) && !(asking && s.title && /confirm/i.test(s.title)),
   );
+
+  const done = run.status === "done" && result?.status === "done";
+  const warnings =
+    done && Array.isArray(result?.warnings) && !result?.warnings_ok ? (result?.warnings ?? []) : [];
+  const applied = run.user_status === "applied" || run.autoapply === "applied" || marked;
+  const locked = run.autoapply_step === "submit-unconfirmed" && run.autoapply !== "applied";
+  const held = run.autoapply === "held_up" && !locked ? (run.held_questions ?? []) : [];
+  const heldUp = run.autoapply === "held_up" && !locked;
+  const autoState = run.autoapply_state ?? "";
+  const fit = result?.fit ?? run.fit;
+  const tailoring = run.status === "queued" || run.status === "running";
+
+  async function stopAutopilot() {
+    if (busy || !autoSource || !run.job_id) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api.stopAutoapply(autoSource, run.job_id);
+      await load();
+    } catch (e) {
+      setNotice({ text: e instanceof ApiError ? e.message : "Couldn't stop autopilot.", tone: "error" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Held with questions: save every answer, then ask autopilot to try again.
+  const needsInput = held.filter((h) => h.type !== "file" && !(answerState.drafts[h.question] ?? answerState.savedAnswer(h.question)).trim());
+  async function saveAndRetry() {
+    if (!fromJob || !run.job_id || retrying) return;
+    setRetrying(true);
+    setHeldError(null);
+    try {
+      for (const h of held) {
+        if (h.type === "file") continue;
+        const value = answerState.drafts[h.question];
+        if (value !== undefined && value.trim() !== answerState.savedAnswer(h.question).trim()) {
+          if (!(await answerState.save(h.question, value))) return;
+        }
+      }
+      await api.requeueAutoapply(autoSource, run.job_id);
+      setRetried(true);
+      await load();
+    } catch (e) {
+      setHeldError(e instanceof ApiError ? e.message : "Could not requeue.");
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  const heldReason = (run.autoapply_label ?? "").replace(/^Held up:\s*/, "") || null;
+  const lastLine = [...lines].reverse().find((l) => l.trim()) ?? null;
+
+  const common = {
+    busy,
+    postingUrl,
+    applyPage: !!applyUrl,
+    fromJob,
+    onMark: markApplied,
+  };
+  let card: React.ReactNode;
+  if (tailoring) {
+    card = <NextCard {...common} kind="tailoring" queued={run.status === "queued"} progress={lastLine} onCancel={cancel} />;
+  } else if (!done) {
+    card = (
+      <NextCard
+        {...common}
+        kind="stopped"
+        status={run.status}
+        error={run.error ?? result?.error ?? null}
+        verdict={result?.verdict ?? null}
+        canRerun={can_rerun}
+        onRerun={() => act(() => api.rerun(id))}
+        supersededBy={superseded_by}
+      />
+    );
+  } else if (applied) {
+    const when = run.applied_at ? new Date(run.applied_at) : marked ? new Date() : null;
+    const date = when && !Number.isNaN(+when) ? when.toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null;
+    card = (
+      <NextCard
+        {...common}
+        kind="applied"
+        onTracker={() => onNavigate({ name: "tracker" })}
+        appliedText={
+          (run.autoapply === "applied"
+            ? `Autopilot sent this application${date ? ` on ${date}` : ""}.`
+            : `Marked applied${date ? ` on ${date}` : ""}.`) + " It is in your tracker; update it when you hear back."
+        }
+      />
+    );
+  } else if (asking) {
+    card = (
+      <NextCard
+        {...common}
+        kind="asking"
+        questions={questions}
+        answers={answers}
+        setAnswer={setAnswer}
+        formError={formError}
+        onSubmit={submitAnswers}
+      />
+    );
+  } else if (warnings.length > 0) {
+    card = (
+      <NextCard {...common} kind="warnings" warnings={warnings} hasSource={!!runSource} onLooksFine={looksFine} />
+    );
+  } else if (locked) {
+    card = <NextCard {...common} kind="applying" autoProgress={run.autoapply_progress} />;
+  } else if (heldUp) {
+    card = (
+      <NextCard
+        {...common}
+        kind="held"
+        held={held}
+        heldReason={heldReason}
+        answerState={answerState}
+        canRetry={fromJob && needsInput.length === 0}
+        onSaveRetry={saveAndRetry}
+        retrying={retrying}
+        retried={retried}
+        heldError={heldError ?? answerState.error}
+      />
+    );
+  } else if (autoState === "answering" || autoState === "queued" || autoState === "retry_wait") {
+    card = (
+      <NextCard
+        {...common}
+        kind="autopilot"
+        autoProgress={autoState === "queued" ? run.autoapply_progress : null}
+        autopilotTitle={
+          autoState === "answering"
+            ? "Writing application answers"
+            : autoState === "retry_wait"
+              ? "Autopilot will try again"
+              : autoState === "queued" && run.autoapply_progress
+                ? "Autopilot is applying"
+                : "Queued for autopilot"
+        }
+        autopilotBody={
+          autoState === "queued"
+            ? run.autoapply_progress
+              ? null
+              : "Autopilot applies the next time the browser extension runs. Stop it to apply yourself."
+            : run.autoapply_label
+        }
+        onStop={stopAutopilot}
+      />
+    );
+  } else if (fromJob || postingUrl) {
+    card = (
+      <NextCard
+        {...common}
+        kind="ready"
+        hint={runSource?.hints.after_apply ?? null}
+        note={autoState === "stopped" ? run.autoapply_label : null}
+        canAutopilot={canAutopilot}
+        requested={requested}
+        onAutopilot={requestAutopilot}
+      />
+    );
+  } else {
+    card = <NextCard {...common} kind="plain" plainTitle="Documents ready" plainBody="Check both PDFs, then submit on the posting yourself." />;
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-5 sm:py-8">
@@ -263,24 +491,30 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
         Runs
       </button>
 
-      <header className="flex flex-col gap-2">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-balance break-words text-[20px] font-semibold leading-snug tracking-tight text-ink">
-              {run.title}
-            </h1>
-            <p className="mt-1 break-words text-[14px] text-muted">
-              {run.company}
-              <span className="text-faint">
-                {" · "}
-                {run.kind === "revise" ? "Revision, " : ""}
-                {formatWhen(run.created_at)}
-              </span>
-            </p>
-          </div>
+      <header className="flex flex-col gap-3">
+        <div className="min-w-0">
+          <h1 className="text-balance break-words text-[20px] font-semibold leading-snug tracking-tight text-ink">
+            {run.title}
+          </h1>
+          <p className="mt-1 break-words text-[14px] text-muted">
+            {run.company}
+            <span className="text-faint">
+              {" · "}
+              {run.kind === "revise" ? "Revision, " : ""}
+              {formatWhen(run.created_at)}
+            </span>
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <span aria-live="polite">
-            <RunStatusPill status={run.status} fit={run.fit} />
+            <RunStatusPill status={run.status} fit={null} />
           </span>
+          {fit !== null && (
+            <span className="tnum inline-flex h-[20px] items-center rounded border border-line bg-elevated px-1.5 text-[11px] font-semibold text-muted">
+              <span className="sr-only">Fit rating </span>
+              Fit {fit}/10
+            </span>
+          )}
         </div>
         {run.parent_id !== null && (
           <button
@@ -302,15 +536,14 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
         )}
       </header>
 
-      {run.error && (
-        <Notice tone="error">
-          <span className="block font-semibold">The run stopped before finishing.</span>
-          <span className="block">{run.error}</span>
-          <span className="mt-1 block text-flag-ink/80">
-            Open the log below for details{can_rerun ? ", then retry." : "."}
-          </span>
-        </Notice>
+      {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
+      {error && <Notice tone="error">{error}</Notice>}
+      {run.error && run.status !== "failed" && !tailoring && run.status !== "skipped" && run.status !== "canceled" && (
+        <Notice tone="error">{run.error}</Notice>
       )}
+
+      {card}
+
       {run.change_request && (
         <section className="flex flex-col gap-1 rounded-lg border border-line bg-surface px-4 py-3">
           <h2 className="text-[13px] font-semibold text-ink">You asked:</h2>
@@ -319,161 +552,19 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
           </p>
         </section>
       )}
-      {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
-      {error && <Notice tone="error">{error}</Notice>}
 
-      {active && (
+      {result?.status === "done" && (
         <section className="flex flex-col gap-3">
-          <pre
-            ref={logRef}
-            className="h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-surface p-4 font-mono text-[12px] leading-relaxed text-muted"
-          >
-            {lines.length ? lines.join("\n") : "Waiting for output..."}
-          </pre>
-          {run.status === "queued" && (
-            <button type="button" className={btn} disabled={busy} onClick={cancel}>
-              {busy ? "Canceling..." : "Cancel"}
-            </button>
-          )}
-        </section>
-      )}
-
-      {result?.status === "done" && Array.isArray(result.warnings) && result.warnings.length > 0 && (
-        <Notice tone="warn">
-          <span className="block text-[13px] font-semibold">Check before sending</span>
-          <ul className="mt-1 list-disc pl-4">
-            {result.warnings.map((w, i) => (
-              <li key={i}>{w}</li>
-            ))}
-          </ul>
-          <span className="mt-2 flex items-center gap-3">
-            {result.warnings_ok ? (
-              <span className="font-semibold">Marked fine</span>
-            ) : (
-              <>
-                <button type="button" className={btn} disabled={busy} onClick={looksFine}>
-                  Looks fine
-                </button>
-                {runSource && <span>Autopilot won't apply this until you do.</span>}
-              </>
-            )}
-          </span>
-        </Notice>
-      )}
-
-      {result && (result.fit !== null || result.status === "done" || honest.length > 0) && (
-        <section className="flex flex-col gap-5">
-          {result.fit !== null && (
-            <div className="flex items-baseline gap-3">
-              <p className="tnum text-[28px] font-semibold leading-none tracking-tight text-ink">
-                {result.fit}
-                <span className="text-[16px] font-medium text-muted">/10</span>
-              </p>
-              <p className="text-[14px] text-muted">
-                <span className="sr-only">Fit rating. </span>
-                {result.verdict ?? "Fit"}
-              </p>
-            </div>
-          )}
-
-          {honest.map((s, i) => (
-            <div
-              key={i}
-              className="flex flex-col gap-2 rounded-md border border-warn/30 bg-warn-soft px-4 py-3 text-[14px] leading-relaxed text-warn-ink"
-            >
-              <h2 className="text-[13px] font-semibold">{s.title}</h2>
-              <Blocks blocks={s.blocks} />
-            </div>
-          ))}
-
-          {result.status === "done" && (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <a href={runFileUrl(id, "resume")} target="_blank" rel="noopener" className={btn}>
-                <FileDoc width={16} height={16} className="text-muted" />
-                Resume PDF
-              </a>
-              <a href={runFileUrl(id, "cover")} target="_blank" rel="noopener" className={btn}>
-                <FileDoc width={16} height={16} className="text-muted" />
-                Cover letter PDF
-              </a>
-            </div>
-          )}
-        </section>
-      )}
-
-      {can_change && (
-        <form
-          onSubmit={submitAnswers}
-          className="flex flex-col gap-5 rounded-lg border border-line bg-surface p-4 sm:p-5"
-        >
-          <div className="flex flex-col gap-1">
-            <h2 className="text-[16px] font-semibold text-ink">
-              {asking ? "Confirm before sending" : "Ask for changes"}
-            </h2>
-            {asking && (
-              <p className="text-pretty text-[13px] leading-relaxed text-muted">
-                Answer what you can. Questions left blank stay as they are.
-              </p>
-            )}
-            <p className="text-pretty text-[13px] leading-relaxed text-muted">
-              Tell Claude what to change in this resume or cover letter, in your own words. A
-              revision run (~15 min) updates both PDFs. If you already applied, the application
-              you sent doesn't change.
-            </p>
-          </div>
-          {asking &&
-            questions.map((q, i) => (
-              <label key={i} className="flex flex-col gap-2">
-                <span className="text-pretty text-[14px] leading-relaxed text-ink">{q}</span>
-                <textarea
-                  rows={3}
-                  value={answers[i] ?? ""}
-                  onChange={(e) => setAnswer(i, e.target.value)}
-                  className="w-full rounded-md border border-line bg-elevated p-3 text-[16px] text-ink focus:border-accent/60 focus:outline-none sm:text-[14px]"
-                />
-              </label>
-            ))}
-          <label className="flex flex-col gap-2">
-            <span className="text-pretty text-[14px] leading-relaxed text-ink">What to change</span>
-            <textarea
-              rows={3}
-              maxLength={4000}
-              value={change}
-              placeholder="e.g. Too much empty space at the bottom; add more from my projects."
-              onChange={(e) => setChangeText(e.target.value)}
-              className="w-full rounded-md border border-line bg-elevated p-3 text-[16px] text-ink placeholder:text-faint focus:border-accent/60 focus:outline-none sm:text-[14px]"
-            />
-          </label>
-          {formError && (
-            <p role="alert" className="text-[13px] text-flag-ink">
-              {formError}
-            </p>
-          )}
-          <button type="submit" className={primaryBtn} disabled={busy}>
-            {busy ? "Queuing revision..." : "Update documents"}
-          </button>
-        </form>
-      )}
-
-      {result?.status === "done" && fromJob && (
-        <section className="flex flex-col gap-3">
-          <h2 className="text-[16px] font-semibold text-ink">
-            {runSource?.hints.after_apply ? "After you apply" : "When you're ready"}
-          </h2>
-          <p className="text-pretty text-[13px] leading-relaxed text-muted">
-            {runSource?.hints.after_apply ?? "Check both PDFs, then submit on the posting yourself."}
-          </p>
+          <h2 className="text-[16px] font-semibold text-ink">Documents</h2>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {postingUrl && (
-              <a href={postingUrl} target="_blank" rel="noopener noreferrer" className={btn}>
-                Open posting
-                <External width={15} height={15} className="text-muted" />
-              </a>
-            )}
-            <button type="button" className={btn} onClick={markApplied} disabled={busy || marked}>
-              {marked && <Check width={16} height={16} className="text-good" />}
-              {marked ? "Marked applied" : "Mark applied"}
-            </button>
+            <a href={runFileUrl(id, "resume")} target="_blank" rel="noopener" className={btn}>
+              <FileDoc width={16} height={16} className="text-muted" />
+              Resume PDF
+            </a>
+            <a href={runFileUrl(id, "cover")} target="_blank" rel="noopener" className={btn}>
+              <FileDoc width={16} height={16} className="text-muted" />
+              Cover letter PDF
+            </a>
           </div>
           {run.ref && (
             <div>
@@ -483,29 +574,76 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
         </section>
       )}
 
-      {rest.length > 0 && (
-        <section className="flex flex-col gap-4">
-          <h2 className="text-[16px] font-semibold text-ink">
-            {previousReport ? "Previous report" : "Report"}
-          </h2>
-          <div className="flex flex-col gap-5 text-[14px] leading-relaxed text-muted">
-            {rest.map((s, i) => (
-              <div key={i} className="flex flex-col gap-2">
-                {s.title && <h3 className="text-[14px] font-semibold text-ink">{s.title}</h3>}
-                <Blocks blocks={s.blocks} />
+      <div className="flex flex-col gap-2">
+        {(result?.status === "done" || (run.held_questions?.length ?? 0) > 0) && (
+          <ApplicationAnswersFold state={answerState} />
+        )}
+        {can_change && (
+          <Fold title="Ask for changes">
+            <form onSubmit={submitAnswers} className="flex flex-col gap-3">
+              <p className="text-pretty">
+                Tell Claude what to change in this resume or cover letter, in your own words. A revision run
+                (~15 min) updates both PDFs. If you already applied, the application you sent doesn't change.
+              </p>
+              {asking && applied &&
+                questions.map((q, i) => (
+                  <label key={i} className="flex flex-col gap-2">
+                    <span className="text-pretty text-[14px] leading-relaxed text-ink">{q}</span>
+                    <textarea
+                      rows={3}
+                      value={answers[i] ?? ""}
+                      onChange={(e) => setAnswer(i, e.target.value)}
+                      className={fieldCls}
+                    />
+                  </label>
+                ))}
+              <textarea
+                rows={3}
+                maxLength={4000}
+                value={change}
+                aria-label="What to change"
+                placeholder="What should change in the resume or cover letter? e.g. Too much empty space at the bottom; add more from my projects."
+                onChange={(e) => setChangeText(e.target.value)}
+                className={fieldCls}
+              />
+              {formError && !(asking && !applied) && (
+                <p role="alert" className="text-flag-ink">
+                  {formError}
+                </p>
+              )}
+              <div>
+                <button type="submit" className={primaryBtn} disabled={busy}>
+                  {busy ? "Queuing revision..." : asking && applied ? "Update documents" : "Revise"}
+                </button>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+            </form>
+          </Fold>
+        )}
+        {(rest.length > 0 || honest.length > 0 || result?.verdict) && (
+          <Fold title={previousReport ? "Previous report" : "Report"}>
+            <div className="flex flex-col gap-5 text-[14px] leading-relaxed">
+              {result?.verdict && !previousReport && <p className="text-ink">{result.verdict}</p>}
+              {honest.map((s, i) => (
+                <div
+                  key={i}
+                  className="flex flex-col gap-2 rounded-md border border-warn/30 bg-warn-soft px-4 py-3 text-warn-ink"
+                >
+                  <h3 className="text-[13px] font-semibold">{s.title}</h3>
+                  <Blocks blocks={s.blocks} />
+                </div>
+              ))}
+              {rest.map((s, i) => (
+                <div key={i} className="flex flex-col gap-2">
+                  {s.title && <h3 className="text-[14px] font-semibold text-ink">{s.title}</h3>}
+                  <Blocks blocks={s.blocks} />
+                </div>
+              ))}
+            </div>
+          </Fold>
+        )}
+        {tailoring ? <LiveLog lines={lines} /> : <FinishedLog key={id} id={id} />}
+      </div>
 
-      {!active && <FinishedLog key={id} id={id} />}
-
-      {can_rerun && (
-        <button type="button" className={btn} disabled={busy} onClick={() => act(() => api.rerun(id))}>
-          {run.status === "skipped" ? "Run anyway" : "Retry"}
-        </button>
-      )}
       {run.status === "done" && fromJob && run.kind === "apply" && superseded_by === null && (
         <button
           type="button"
@@ -525,42 +663,5 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
         </button>
       )}
     </div>
-  );
-}
-
-// Log of a finished run, collapsed by default. Fetched once, on first expand;
-// it's the main debugging aid for a failed run.
-function FinishedLog({ id }: { id: number }) {
-  const [lines, setLines] = useState<string[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const started = useRef(false);
-  const ctrl = useRef<AbortController | null>(null);
-
-  useEffect(() => () => ctrl.current?.abort(), []);
-
-  function onToggle(e: React.SyntheticEvent<HTMLDetailsElement>) {
-    if (!e.currentTarget.open || started.current) return;
-    started.current = true;
-    setError(null);
-    ctrl.current = new AbortController();
-    api
-      .runLog(id, 0, ctrl.current.signal)
-      .then((res) => setLines(res.lines))
-      .catch((err) => {
-        if (ctrl.current?.signal.aborted) return;
-        started.current = false; // allow a retry by collapsing and expanding
-        setError(err instanceof ApiError ? err.message : "Couldn't load the log.");
-      });
-  }
-
-  return (
-    <details onToggle={onToggle} className="rounded-lg border border-line bg-surface">
-      <summary className="cursor-pointer select-none px-4 py-3 text-[14px] font-medium text-ink">
-        Log
-      </summary>
-      <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words border-t border-line p-4 font-mono text-[11px] leading-relaxed text-muted">
-        {error ?? (lines === null ? "Loading..." : lines.length ? lines.join("\n") : "No output.")}
-      </pre>
-    </details>
   );
 }

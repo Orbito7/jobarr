@@ -105,6 +105,7 @@ def connect(db_path: str) -> sqlite3.Connection:
                 conn.close()
                 raise
             time.sleep(0.05)
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(_SCHEMA)
     _add_columns(conn)
     return conn

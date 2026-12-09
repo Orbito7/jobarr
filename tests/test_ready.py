@@ -98,3 +98,17 @@ def test_ready_lists_everything_with_no_adapters(cfg, conn):
     assert sorted((r["ats"], r["run_id"]) for r in ready) == sorted(
         [("greenhouse", run["id"]), (SRC, demo_run["id"])])
     assert all(r["autoapply"] is None and r["ref"] is None for r in ready)
+
+
+def test_ready_item_says_whether_autopilot_can_take_it(client_with_demo, cfg):
+    _greenhouse_ready(cfg)
+    item = _ready(client_with_demo)[0]
+    assert isinstance(item["autopilot_ready"], bool)
+    # no apply plug-in for the board is loaded in this test app
+    assert item["autopilot_ready"] is False
+
+
+def test_runs_list_reports_the_autopilot_daily_limit(client_with_demo):
+    lim = client_with_demo.get("/api/runs").get_json()["autopilot_limit"]
+    assert set(lim) == {"applied_24h", "max", "reached"}
+    assert lim["applied_24h"] == 0 and lim["reached"] is False

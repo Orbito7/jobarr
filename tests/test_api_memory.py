@@ -104,3 +104,26 @@ def test_patch_duplicate_text_400(client):
     other = _add(client, fact="No Azure experience.")
     r = client.patch(f"/api/memory/{other['id']}", json={"fact": "No AWS experience."})
     assert r.status_code == 400 and "already says this" in r.get_json()["error"]
+
+
+def test_tidy_status_request_and_undo(client, cfg):
+    from jobarr import memory, memory_tidy, runs
+    s = client.get("/api/memory/tidy").get_json()
+    assert s["ok"] and s["pending"] is False and s["last"] is None
+    assert client.post("/api/memory/tidy").status_code == 400  # fewer than two facts
+    conn = runs.connect(cfg.runs.runs_db)
+    a = memory.add_fact(conn, "cloud", "No AWS experience.", "seed")
+    b = memory.add_fact(conn, "cloud", "Has never used AWS.", "seed")
+    r = client.post("/api/memory/tidy")
+    assert r.status_code == 202 and r.get_json()["pending"] is True
+    plan = memory_tidy.validate({"merge": [{"ids": [a, b], "fact": "No AWS."}]},
+                                memory.list_facts(conn))
+    row = memory_tidy.apply(conn, plan)
+    conn.close()
+    s = client.get("/api/memory/tidy").get_json()
+    assert s["last"]["id"] == row["id"] and s["last"]["merged"] == 1
+    assert [f["fact"] for f in client.get("/api/memory").get_json()["facts"]] == ["No AWS."]
+    r = client.post(f"/api/memory/tidy/{row['id']}/undo")
+    assert r.status_code == 200 and r.get_json()["restored"] == 2 and r.get_json()["last"] is None
+    assert len(client.get("/api/memory").get_json()["facts"]) == 2
+    assert client.post(f"/api/memory/tidy/{row['id']}/undo").status_code == 404

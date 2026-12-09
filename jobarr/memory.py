@@ -19,7 +19,7 @@ from typing import Optional
 
 from . import runs
 
-TOPICS = ("eligibility", "languages", "cloud", "testing", "ai", "data", "it", "other", "letter-prefs")
+TOPICS = ("eligibility", "languages", "cloud", "testing", "ai", "data", "it", "answers", "other", "letter-prefs")
 MAX_FACT = 400
 MAX_UPDATES = 20
 _COLS = "id, topic, fact, source, created_at, updated_at, archived"
@@ -207,7 +207,7 @@ def _apply(conn: sqlite3.Connection, cleaned: list[dict], source: str, res: dict
             res["updated"] += 1
 
 
-def render_markdown(facts: list[dict], today: str) -> str:
+def render_markdown(facts: list[dict], today: str, omitted: int = 0) -> str:
     lines = [
         "# Memory: confirmed facts about the candidate",
         "",
@@ -215,6 +215,9 @@ def render_markdown(facts: list[dict], today: str) -> str:
         "When two facts disagree, the more recently updated one wins.",
         "",
     ]
+    if omitted > 0:
+        lines.insert(4, f"Relevant subset for this job: {len(facts)} facts shown, {omitted} omitted "
+                        "as not relevant here. A fact's absence is not a confirmed no.")
     if not facts:
         lines.append("No facts yet.")
         return "\n".join(lines) + "\n"

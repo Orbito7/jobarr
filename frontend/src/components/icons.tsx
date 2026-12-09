@@ -107,6 +107,12 @@ export const Inbox = (p: P) => (
   </svg>
 );
 
+export const Bolt = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M13 3 5.5 13.5H11L10 21l7.5-10.5H12z" />
+  </svg>
+);
+
 export const Play = (p: P) => (
   <svg {...base(p)}>
     <circle cx="12" cy="12" r="8.5" />

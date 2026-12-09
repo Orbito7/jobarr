@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AppConfig, AutopilotAttention, NeedsAnswers, ReadyToApply, Run, RunHistory, RunsResponse, UserStatus, WorkerState } from "../lib/types";
+import type { AppConfig, Run, RunsResponse, UserStatus, WorkerState } from "../lib/types";
 import { api, ApiError } from "../lib/api";
 import { useQuery, type Navigate } from "../lib/router";
 import { Loading, EmptyState, ErrorState, Notice, PageHeader, UndoToast } from "../components/ui";
 import { safeHttpUrl } from "../lib/format";
 import { RunStatusPill } from "../components/RunStatusPill";
-import { ChevronRight, External, Play, Search } from "../components/icons";
+import { External, Play, Search } from "../components/icons";
+import { RunsBoard } from "../components/RunsBoard";
+import { PROGRESS_POLL_MS } from "../lib/progress";
+import { buildBoard, type Act } from "../lib/runsBoard";
 
 const POLL_MS = 5000;
+const APPLY_POLL_MS = PROGRESS_POLL_MS; // while the extension reports progress
 const IDLE_POLL_MS = 20_000;
 const SEARCH_DEBOUNCE_MS = 250;
 const PAGE_RUNS = 100;
-const HISTORY_STEP = 20;
 
 const isActive = (r: Run) => r.status === "queued" || r.status === "running";
 
@@ -25,6 +28,9 @@ export function formatWhen(ts: string): string {
   if (hrs < 24) return `${hrs}h ago`;
   return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+
+// A job just removed (marked ignored), with the status it had before, for the Undo toast.
+type Removed = { ats: string; company: string; job_id: string; name: string; previous: UserStatus };
 
 export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate: Navigate }) {
   const params = useQuery();
@@ -90,6 +96,50 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
     }
   };
 
+  // One handler for every row button and menu item; failures show in the toast.
+  const onAct = async (a: Act) => {
+    try {
+      switch (a.t) {
+        case "open":
+          onNavigate({ name: "run", id: a.runId });
+          return;
+        case "posting": {
+          const href = safeHttpUrl(a.url);
+          if (href) window.open(href, "_blank", "noopener,noreferrer");
+          return;
+        }
+        case "stop":
+          await api.stopAutoapply(a.source, a.jobId);
+          showToast({ text: "Autopilot stopped.", item: null });
+          break;
+        case "autopilot":
+          await api.requestAutopilot(a.source, a.jobId);
+          showToast({ text: "Autopilot will apply when the documents are ready.", item: null });
+          break;
+        case "requeue":
+          await api.requeueAutoapply(a.source, a.jobId);
+          break;
+        case "rerun":
+          await api.rerun(a.runId);
+          break;
+        case "looksFine":
+          await api.warningsOk(a.runId);
+          break;
+        case "markApplied":
+          await api.setStatus(a.source, a.company, a.jobId, "applied");
+          break;
+        case "remove": {
+          const res = await api.setStatus(a.source, a.company, a.jobId, "ignored");
+          showRemoved({ ats: a.source, company: a.company, job_id: a.jobId, name: a.name, previous: res.previous === "interested" ? "interested" : "" });
+          break;
+        }
+      }
+      reload();
+    } catch (err) {
+      showToast({ text: err instanceof ApiError ? err.message : "That didn't work. Try again.", item: null, error: true });
+    }
+  };
+
   // How many runs to ask for; History's and search's "Show more" raises it once the loaded ones run out.
   const queryKey = `${batch ?? ""}\0${urlQ}`;
   const [limitState, setLimitState] = useState({ key: queryKey, value: PAGE_RUNS });
@@ -102,9 +152,10 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
   useEffect(() => {
     let live = true;
     let lastActive = false;
+    let applying = false;
     const schedule = () => {
       window.clearTimeout(timer.current);
-      if (live && !document.hidden) timer.current = window.setTimeout(tick, lastActive ? POLL_MS : IDLE_POLL_MS);
+      if (live && !document.hidden) timer.current = window.setTimeout(tick, applying ? APPLY_POLL_MS : lastActive ? POLL_MS : IDLE_POLL_MS);
     };
     const tick = async () => {
       ctrl.current?.abort();
@@ -119,7 +170,8 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
         if (!live) return;
         setFetched({ data: res, q: urlQ });
         setError(null);
-        lastActive = res.runs.some(isActive);
+        applying = !!res.autopilot_queued?.some((q) => q.progress);
+        lastActive = res.runs.some(isActive) || !!res.autopilot_queued?.length;
       } catch (e) {
         if (!live || (e instanceof DOMException && e.name === "AbortError")) return;
         setError(e instanceof ApiError ? e.message : "Something went wrong.");
@@ -151,18 +203,37 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
   if (!data) return <Loading label="Loading runs" />;
 
   const { runs, worker } = data;
-  const needs = data.needs_answers ?? [];
-  const attention = data.autopilot_attention ?? [];
-  const ready = data.ready_to_apply ?? [];
+  const board = buildBoard(data, config, formatWhen);
+  const empty =
+    runs.length === 0 && !board.needs.length && !board.ready.length && !board.applying.length && !board.tailoring.length;
+  const needsHint = [
+    ...new Set(
+      (data.needs_answers ?? [])
+        .map((n) => config.sources.find((x) => x.key === n.source)?.hints.needs_answers)
+        .filter((h): h is string => !!h),
+    ),
+  ].join(" ");
   const searching = !batch && urlQ !== "";
   const queryPending = !batch && fetched !== null && fetched.q !== urlQ;
 
+  async function applyAll() {
+    let sent = 0;
+    let failed = 0;
+    for (const j of board.bulk.jobs) {
+      try {
+        await api.requestAutopilot(j.source, j.jobId);
+        sent++;
+      } catch {
+        failed++;
+      }
+    }
+    showToast({ text: failed ? `Sent ${sent} to autopilot, ${failed} failed.` : `Sent ${sent} to autopilot.`, item: null, error: failed > 0 });
+    reload();
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-5 sm:py-8">
-      <PageHeader
-        title="Runs"
-      >
-        Tailoring runs: what's ready to send, what needs you, and what's done.</PageHeader>
+      <PageHeader title="Runs">What needs you, what is ready, and what is in progress.</PageHeader>
       {!batch && (
         <div role="search" className="flex items-center gap-2">
           <input
@@ -203,280 +274,28 @@ export function RunsPage({ config, onNavigate }: { config: AppConfig; onNavigate
         />
       ) : (
         <>
-          {!batch && ready.length > 0 && <ReadyList items={ready} autopilot={config.autopilot} onNavigate={onNavigate} onChanged={reload} onRemoved={showRemoved} />}
-          {!batch && needs.length > 0 && <NeedsAnswersList items={needs} config={config} onNavigate={onNavigate} onChanged={reload} />}
-          {!batch && attention.length > 0 && (
-            <AttentionList items={attention} onNavigate={onNavigate} onChanged={reload} onRemoved={showRemoved} />
-          )}
-          {runs.length === 0 ? (
-            <EmptyState
-              title="No runs yet"
-              hint="Start one from the Jobs page or Intake."
-              icon={<Play width={22} height={22} />}
-            />
-          ) : batch ? (
-            <RunList runs={runs} onNavigate={onNavigate} />
+          {batch ? (
+            runs.length === 0 ? (
+              <EmptyState title="No runs yet" hint="Start one from the Jobs page or Intake." icon={<Play width={22} height={22} />} />
+            ) : (
+              <RunList runs={runs} onNavigate={onNavigate} />
+            )
+          ) : empty ? (
+            <EmptyState title="No runs yet" hint="Start one from the Jobs page or Intake." icon={<Play width={22} height={22} />} />
           ) : (
-            <>
-              <InProgress runs={runs.filter((r) => !r.history)} onNavigate={onNavigate} />
-              <History
-                runs={runs.filter((r) => r.history)}
-                hasMore={!!data.has_more}
-                onLoadMore={loadMore}
-                onNavigate={onNavigate}
-              />
-            </>
+            <RunsBoard
+              board={board}
+              needsHint={needsHint}
+              hasMore={!!data.has_more}
+              onLoadMore={loadMore}
+              onAct={onAct}
+              onApplyAll={applyAll}
+            />
           )}
         </>
       )}
       {toast && <UndoToast text={toast.text} error={toast.error} onUndo={toast.item ? undoRemove : undefined} />}
     </div>
-  );
-}
-
-// "Stop autopilot for this job": withdraws the Send's "apply when ready" (a new Send re-queues it).
-export function StopAutopilot({ source, jobId, onDone }: { source: string; jobId: string; onDone?: (msg: string) => void }) {
-  const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
-  if (state === "done") return <span className="shrink-0 text-[12px] text-faint">Autopilot stopped</span>;
-  return (
-    <button
-      type="button"
-      disabled={state === "busy"}
-      onClick={async () => {
-        setState("busy");
-        try {
-          await api.stopAutoapply(source, jobId);
-          setState("done");
-          onDone?.(`Autopilot stopped for ${jobId}.`);
-        } catch {
-          setState("error");
-        }
-      }}
-      className="min-h-[40px] shrink-0 rounded-md border border-line px-2 text-[12px] text-muted hover:border-raised hover:text-ink disabled:opacity-60"
-    >
-      {state === "error" ? "Couldn't stop — retry" : "Stop autopilot for this job"}
-    </button>
-  );
-}
-
-// Jobs the extension's autopilot is holding back until their questions are answered.
-const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
-function NeedsAnswersList({ items, config, onNavigate, onChanged }: { items: NeedsAnswers[]; config: AppConfig; onNavigate: Navigate; onChanged: () => void }) {
-  const hints = [...new Set(items.map((n) => config.sources.find((s) => s.key === n.source)?.hints.needs_answers).filter((h): h is string => !!h))];
-  return (
-    <section className="flex flex-col gap-2 rounded-lg border border-warn/30 bg-warn-soft p-4">
-      <h2 className="text-[14px] font-semibold text-warn-ink">Needs you ({items.length})</h2>
-      <p className="text-[12px] text-warn-ink">
-        Jobs with open questions. Autopilot applies them once you answer and the revision is ready.
-        {hints.map((h) => ` ${h}`).join("")}
-      </p>
-      <ul className="flex flex-col">
-        {items.map((n) => (
-          <li key={`${n.source}|${n.job_id}`} className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: "run", id: n.run_id })}
-              className="min-h-[40px] min-w-0 flex-1 break-words py-2 text-left text-[13px] text-muted hover:text-ink"
-            >
-              <span className="text-ink">{n.organization}</span> {n.title}
-              {n.ref && !n.title.trim().endsWith(n.ref) && <span className="text-faint"> · {n.ref}</span>}
-              {n.reason && <span className="block text-[12px] text-faint">{capitalize(n.reason)}</span>}
-            </button>
-            {n.autoapply === "pending" && <StopAutopilot source={n.source} jobId={n.job_id} onDone={onChanged} />}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-// A job just removed (marked ignored), with the status it had before, for the Undo toast.
-type Removed = { ats: string; company: string; job_id: string; name: string; previous: UserStatus };
-
-// Finished jobs the user still applies to by hand; Mark applied clears them, Remove drops them.
-function ReadyList({
-  items,
-  autopilot,
-  onNavigate,
-  onChanged,
-  onRemoved,
-}: {
-  items: ReadyToApply[];
-  autopilot: boolean;
-  onNavigate: Navigate;
-  onChanged: () => void;
-  onRemoved: (r: Removed) => void;
-}) {
-  return (
-    <section className="flex flex-col gap-2 rounded-lg border border-good/30 bg-good-soft p-4">
-      <h2 className="text-[14px] font-semibold text-good-ink">Ready to apply ({items.length})</h2>
-      <p className="text-[12px] text-good-ink">
-        Resume and cover letter are done.{" "}
-        {autopilot
-          ? "Autopilot won't apply to these, so apply yourself, then mark them applied."
-          : "Apply yourself, then mark them applied."}
-        Remove the ones you've decided to skip.
-      </p>
-      <ul className="flex flex-col">
-        {items.map((r) => (
-          <li key={r.run_id} className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: "run", id: r.run_id })}
-              className="min-h-[40px] min-w-0 flex-1 break-words py-2 text-left text-[13px] text-muted hover:text-ink"
-            >
-              <span className="text-ink">{r.company_name}</span> {r.title}
-              <span className="text-faint">
-                {r.ref && !r.title.trim().endsWith(r.ref) ? ` · ${r.ref}` : ""}
-                {r.fit !== null ? ` · fit ${r.fit}/10` : ""}
-                {r.open_questions ? " · open questions" : ""}
-              </span>
-              {r.last_error && <span className="block text-[12px] text-faint">Autopilot: {r.last_error}</span>}
-            </button>
-            {safeHttpUrl(r.url) && (
-              <a
-                href={safeHttpUrl(r.url) ?? undefined}
-                target="_blank"
-                rel="noreferrer"
-                aria-label={`Open the ${r.title} posting`}
-                title="Open posting"
-                className="grid min-h-[40px] min-w-[40px] shrink-0 place-items-center rounded-md text-muted hover:text-ink"
-              >
-                <External width={16} height={16} />
-              </a>
-            )}
-            <MarkApplied item={{ ats: r.source, company: r.company, job_id: r.job_id }} onDone={onChanged} />
-            <RowAction
-              label="Remove"
-              run={async () => {
-                const res = await api.setStatus(r.source, r.company, r.job_id, "ignored");
-                onRemoved({
-                  ats: r.source, company: r.company, job_id: r.job_id, name: r.company_name || r.title,
-                  previous: res.previous === "interested" ? "interested" : "",
-                });
-              }}
-              onDone={onChanged}
-            />
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function MarkApplied({ item, onDone }: { item: { ats: string; company: string; job_id: string }; onDone: () => void }) {
-  return (
-    <RowAction
-      label="Mark applied"
-      run={() => api.setStatus(item.ats, item.company, item.job_id, "applied")}
-      onDone={onDone}
-    />
-  );
-}
-
-// A small row button that runs one request, then reloads the list.
-function RowAction({ label, run, onDone }: { label: string; run: () => Promise<unknown>; onDone: () => void }) {
-  const [state, setState] = useState<"idle" | "busy" | "error">("idle");
-  const [message, setMessage] = useState<string | null>(null);
-  return (
-    <>
-      <button
-        type="button"
-        disabled={state === "busy"}
-        onClick={async () => {
-          setState("busy");
-          setMessage(null);
-          try {
-            await run();
-            onDone();
-          } catch (err) {
-            setMessage(err instanceof ApiError ? err.message : null);
-            setState("error");
-          }
-        }}
-        className="min-h-[40px] shrink-0 rounded-md border border-line px-2 text-[12px] text-muted hover:border-raised hover:text-ink disabled:opacity-60"
-      >
-        {state === "error" ? `${label} failed — retry` : label}
-      </button>
-      {message && <span className="max-w-[200px] self-center text-[12px] text-flag-ink">{message}</span>}
-    </>
-  );
-}
-
-// Jobs autopilot held up (never retried until you act) or gave up on, with why.
-function AttentionList({
-  items,
-  onNavigate,
-  onChanged,
-  onRemoved,
-}: {
-  items: AutopilotAttention[];
-  onNavigate: Navigate;
-  onChanged: () => void;
-  onRemoved: (r: Removed) => void;
-}) {
-  return (
-    <section className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4">
-      <h2 className="text-[14px] font-semibold text-ink">Held up and stopped ({items.length})</h2>
-      <p className="text-[12px] text-muted">
-        Autopilot won't apply these on its own. Looks fine, Tailor anyway or Apply now sends them back to it; Remove marks them ignored.
-      </p>
-      <ul className="flex flex-col">
-        {items.map((a) => {
-          const tailor = a.status === "low_fit" || a.status === "tailor_failed";
-          return (
-            <li key={`${a.source}|${a.job_id}`} className="flex flex-col gap-1 pb-2 sm:flex-row sm:items-center sm:gap-2 sm:pb-0">
-              <button
-                type="button"
-                disabled={a.run_id === null}
-                onClick={() => a.run_id !== null && onNavigate({ name: "run", id: a.run_id })}
-                className="min-h-[40px] min-w-0 flex-1 break-words py-2 text-left text-[13px] text-muted hover:text-ink"
-              >
-                <span className="text-ink">{a.organization}</span> {a.title}
-                <span className="text-faint">
-                  {a.ref && !a.title.trim().endsWith(a.ref) ? ` · ${a.ref}` : ""}
-                  {a.status === "failed" ? ` · ${a.attempts}× tried` : ""}
-                </span>
-                <span className="block text-[12px] text-faint">{a.label}</span>
-              </button>
-              <div className="flex shrink-0 gap-2">
-              {tailor && a.run_id !== null && (
-                <RowAction
-                  label={a.status === "low_fit" ? "Tailor anyway" : "Retry"}
-                  run={() => api.rerun(a.run_id as number)}
-                  onDone={onChanged}
-                />
-              )}
-              {a.warnings && a.run_id !== null && (
-                <RowAction label="Looks fine" run={() => api.warningsOk(a.run_id as number)} onDone={onChanged} />
-              )}
-              {!tailor && !a.warnings && (
-                <RowAction label="Apply now" run={() => api.requeueAutoapply(a.source, a.job_id)} onDone={onChanged} />
-              )}
-              {!tailor && !a.warnings && a.company && (
-                <MarkApplied item={{ ats: a.source, company: a.company, job_id: a.job_id }} onDone={onChanged} />
-              )}
-              {a.company && (
-                <RowAction
-                  label="Remove"
-                  run={async () => {
-                    const res = await api.setStatus(a.source, a.company as string, a.job_id, "ignored");
-                    onRemoved({
-                      ats: a.source, company: a.company as string, job_id: a.job_id,
-                      name: a.organization || a.ref || a.job_id,
-                      previous: res.previous === "interested" ? "interested" : "",
-                    });
-                  }}
-                  onDone={onChanged}
-                />
-              )}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
   );
 }
 
@@ -556,120 +375,6 @@ function SearchResults({
             </button>
           )}
         </>
-      )}
-    </section>
-  );
-}
-
-// The newest run of every job not yet applied to or removed.
-function InProgress({ runs, onNavigate }: { runs: Run[]; onNavigate: Navigate }) {
-  return (
-    <section aria-labelledby="in-progress" className="flex flex-col gap-2 pt-2">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 id="in-progress" className="text-[14px] font-semibold text-ink">
-          In progress ({runs.length})
-        </h2>
-        <span className="text-[12px] text-faint">Jobs not applied to yet</span>
-      </div>
-      {runs.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-line px-4 py-5 text-center text-[13px] text-muted">
-          Nothing in progress. Finished jobs are in History below.
-        </p>
-      ) : (
-        <RunList runs={runs} onNavigate={onNavigate} />
-      )}
-    </section>
-  );
-}
-
-const HISTORY_LABEL: Record<RunHistory, string> = {
-  applied: "Applied",
-  removed: "Removed",
-  older: "Older run",
-  skipped: "Skipped",
-  canceled: "Canceled",
-};
-
-function historyTag(r: Run): string {
-  const base = HISTORY_LABEL[r.history as RunHistory];
-  return r.history === "skipped" && r.fit !== null ? `${base} (fit ${r.fit}/10)` : base;
-}
-
-// Applied, removed, replaced, skipped and canceled runs: folded away until opened.
-function History({
-  runs,
-  hasMore,
-  onLoadMore,
-  onNavigate,
-}: {
-  runs: Run[];
-  hasMore: boolean;
-  onLoadMore: () => void;
-  onNavigate: Navigate;
-}) {
-  const [open, setOpen] = useState(false);
-  const [shown, setShown] = useState(HISTORY_STEP);
-  if (runs.length === 0 && !hasMore) return null;
-  const visible = runs.slice(0, shown);
-  const more = runs.length > shown || hasMore;
-  const showMore = () => {
-    if (runs.length <= shown) onLoadMore();
-    setShown((n) => n + HISTORY_STEP);
-  };
-  return (
-    <section className="rounded-lg border border-line">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls="run-history"
-        onClick={() => setOpen((o) => !o)}
-        className="flex min-h-[48px] w-full items-center gap-2.5 rounded-lg px-4 text-left text-[14px] text-muted transition-colors hover:bg-elevated/60 hover:text-ink"
-      >
-        <ChevronRight
-          width={14}
-          height={14}
-          className={"shrink-0 transition-transform duration-200 ease-out " + (open ? "rotate-90" : "")}
-        />
-        <span className="font-medium">
-          History ({runs.length}
-          {hasMore ? "+" : ""})
-        </span>
-        <span className="ml-auto hidden text-[12px] text-faint sm:inline">Applied, removed and older runs</span>
-      </button>
-      {open && (
-        <div id="run-history">
-          <ul className="flex flex-col">
-            {visible.map((r) => (
-              <li key={r.id} className="border-t border-line-soft">
-                <button
-                  type="button"
-                  onClick={() => onNavigate({ name: "run", id: r.id })}
-                  className="flex min-h-[48px] w-full items-center gap-3 px-4 py-2 text-left text-[13px] text-muted transition-colors hover:bg-elevated/60 hover:text-ink"
-                >
-                  <span className="min-w-0 flex-1 break-words">
-                    <span className="text-ink">{r.company}</span> {r.title}
-                    {r.kind === "revise" && <span className="text-faint"> · revision</span>}
-                  </span>
-                  <span className="inline-flex h-[22px] shrink-0 items-center whitespace-nowrap rounded border border-line px-2 text-[12px] text-muted">
-                    {historyTag(r)}
-                  </span>
-                  <span className="tnum w-[52px] shrink-0 text-right text-[12px] text-faint">
-                    {formatWhen(r.finished_at ?? r.created_at)}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-          {more && (
-            <button
-              type="button"
-              onClick={showMore}
-              className="min-h-[44px] w-full border-t border-line-soft px-4 text-left text-[13px] font-medium text-accent-ink hover:text-ink"
-            >
-              Show more
-            </button>
-          )}
-        </div>
       )}
     </section>
   );

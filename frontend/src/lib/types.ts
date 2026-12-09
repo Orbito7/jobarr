@@ -21,6 +21,8 @@ export interface Job {
   title: string;
   location: string;
   url: string | null;
+  /** Adapter jobs: where to apply, when it differs from `url`. */
+  apply_url?: string | null;
   posted_at: string | null;
   first_seen: string | null;
   last_seen: string | null;
@@ -37,7 +39,15 @@ export interface Job {
   deadline?: string | null;
   /** Adapter jobs only: the extension autopilot's status for it, if it was sent. */
   autoapply?: AutoapplyStatus | null;
+  /** Adapter jobs only: where autopilot stopped ("submit-unconfirmed" = Submit was claimed). */
+  autoapply_step?: string | null;
+  /** The board you apply on. */
+  board?: JobBoard;
+  /** Autopilot can apply to this job. */
+  autopilot_ready?: boolean;
 }
+
+export type JobBoard = "greenhouse" | "lever" | "ashby" | "workday" | "other";
 
 export interface SavedJob extends Job {
   needs_description: boolean;
@@ -63,6 +73,11 @@ export interface JobsState {
   us_selected: string[];
   us_all: boolean;
   src: JobSource;
+  src_selected?: JobSource[];
+  src_all?: boolean;
+  board_selected?: string[];
+  board_all?: boolean;
+  ready?: boolean;
 }
 
 /** "all", "boards" or a source key. */
@@ -92,6 +107,14 @@ export interface PluginInfo {
   builtin: boolean;
   enabled: boolean;
   abilities: PluginAbility[];
+  /** What still needs setting up, from the plug-in's own `setup_issues`. */
+  issues?: PluginIssue[];
+}
+
+export interface PluginIssue {
+  message: string;
+  link: string; // a Jobarr page like "/profile", or ""
+  action: string; // the link text
 }
 
 export interface AppConfig {
@@ -125,7 +148,42 @@ export interface ProfileData {
   phone: string;
   signoff: string;
   links: string[];
+  // Application form details (all optional; "" = not set).
+  city?: string;
+  state?: string;
+  country?: string;
+  postal_code?: string;
+  school?: string;
+  degree?: string;
+  school_start?: string;
+  grad_date?: string;
+  major?: string;
+  education_level?: string;
+  gpa?: string;
+  start_date?: string;
+  hear_about?: string;
+  current_employer?: string;
+  current_title?: string;
+  salary_expectation?: string;
+  years_experience?: string;
+  notice_period?: string;
+  pronouns?: string;
+  onsite_ok?: YesNoCap;
+  relocate?: YesNoCap;
+  previously_employed?: YesNoCap;
+  age_18?: YesNoCap;
+  non_compete?: YesNoCap;
+  ai_policy_ack?: YesNoCap;
+  consent_ack?: YesNoCap;
+  work_auth_ca?: YesNo;
+  sponsorship_ca?: YesNo;
+  work_auth_us?: YesNo;
+  sponsorship_us?: YesNo;
+  eeo_default?: "" | "decline";
 }
+
+export type YesNo = "" | "yes" | "no";
+export type YesNoCap = "" | "Yes" | "No";
 
 export interface ProfileResponse {
   ok: boolean;
@@ -141,6 +199,8 @@ export interface SettingsData {
   tailor_at_once: number;
   footer_default: boolean;
   feed_enabled: boolean;
+  autopilot_submit_when_ready: "visible" | "hidden";
+  autopilot_daily_limit: number;
 }
 
 export interface IntakeResult {
@@ -216,7 +276,9 @@ export interface JobFilters {
   use_filters: boolean;
   hide_red: boolean;
   us: string[]; // ["all"] or explicit user_status values
-  src: JobSource;
+  src: JobSource[]; // ["all"] or explicit source keys / "boards"
+  board: string[]; // ["all"] or explicit boards
+  ready: boolean; // autopilot-ready jobs only
 }
 
 // ---- Runs (mirrors jobarr/api_runs.py, runs.py, results.py, auth.py) ----
@@ -253,7 +315,18 @@ export interface Run {
   result_available: boolean;
   posting_url: string | null; // the job posting, when the run has one
   source?: string | null; // run detail: the job's source, and its reference when that is a loaded adapter
+  apply_source?: string | null; // run detail: the source autopilot applies on (a feed job on a board: that board)
   ref?: string | null;
+  apply_url?: string | null; // run detail, adapter jobs: the adapter's own apply link
+  user_status?: UserStatus | null; // run detail, adapter jobs: the job's mark (applied, ignored, ...)
+  autoapply?: AutoapplyStatus | null; // run detail, apply sources: autopilot's status for the job
+  autoapply_step?: string | null; // run detail, apply sources: where autopilot stopped
+  held_questions?: HeldQuestion[]; // run detail: what the live form still needs (held-up jobs)
+  autoapply_state?: string | null; // run detail, apply sources: autopilot's queue state (answering, queued, retry_wait, held_up, applied, ...)
+  autoapply_label?: string | null; // run detail: that state in words
+  autoapply_retry_at?: string | null;
+  autoapply_progress?: AutoapplyProgress | null; // run detail: the extension's live progress while applying
+  applied_at?: string | null; // run detail: when autopilot applied
   history?: RunHistory | null; // set on /api/runs: why the run left In progress
 }
 
@@ -321,6 +394,29 @@ export interface AutopilotAttention {
   organization: string;
 }
 
+// The extension's last live progress report for a job it is applying to.
+export interface AutoapplyProgress {
+  step: string;
+  detail: string;
+  at: string | null;
+}
+
+// A Sent job autopilot will apply to on its own: ready and queued, still tailoring, writing answers, or waiting to retry.
+export interface AutopilotQueued {
+  source: string;
+  job_id: string;
+  ref: string | null;
+  company: string;
+  run_id: number | null;
+  title: string;
+  organization: string;
+  state: "queued" | "tailoring" | "answering" | "retry_wait";
+  label: string;
+  retry_at: string | null;
+  url: string;
+  progress?: AutoapplyProgress | null; // set while the extension is filling the form
+}
+
 // A job with finished PDFs the user still applies to by hand (autopilot won't).
 export interface ReadyToApply {
   run_id: number;
@@ -337,6 +433,7 @@ export interface ReadyToApply {
   open_questions: boolean;
   autoapply: AutoapplyStatus | null;
   last_error: string | null;
+  autopilot_ready?: boolean; // the job's board takes autopilot
 }
 
 export interface RunsResponse {
@@ -344,8 +441,10 @@ export interface RunsResponse {
   has_more?: boolean;
   worker: WorkerState;
   needs_answers?: NeedsAnswers[];
+  autopilot_queued?: AutopilotQueued[];
   autopilot_attention?: AutopilotAttention[];
   ready_to_apply?: ReadyToApply[];
+  autopilot_limit?: { applied_24h: number; max: number; reached: boolean };
 }
 
 export interface RunDetailResponse {
@@ -355,6 +454,19 @@ export interface RunDetailResponse {
   can_answer: boolean;
   can_change: boolean;
   superseded_by: number | null; // newer queued/running/done run for this out folder
+}
+
+export interface HeldQuestion {
+  question: string;
+  type: "text" | "textarea" | "select" | "radio" | "checkbox" | "file" | "other";
+  options?: string[];
+}
+
+export interface ApplicationAnswer {
+  question: string;
+  answer: string;
+  needs_user: boolean;
+  edited: boolean;
 }
 
 export interface RunLogResponse {
@@ -435,6 +547,13 @@ export interface MemoryFact {
   created_at: string;
   updated_at: string;
   archived: number;
+}
+
+export interface MemoryTidyStatus {
+  ok: boolean;
+  pending: boolean;
+  error: string | null;
+  last: { id: number; created_at: string; merged: number; rewritten: number; archived: number } | null;
 }
 
 export interface MemoryResponse {

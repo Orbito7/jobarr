@@ -1,3 +1,5 @@
 # Lines allowed to match a word, one per line, as:  path::the exact line text
 # (the line is compared after stripping leading and trailing spaces).
 # Blank lines and lines starting with # are ignored. Keep this empty if you can.
+LICENSE::the scope of its coverage, prohibits the exercise of, or is
+README.md::<img alt="Jobarr. Self-hosted job application pipeline. Tailors resumes from your own bank." src="docs/assets/banner-dark.svg" width="100%" />

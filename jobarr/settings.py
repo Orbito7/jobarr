@@ -11,6 +11,10 @@ TAILOR_AT_ONCE = "tailor_at_once"
 MIN_AT_ONCE, MAX_AT_ONCE = 1, 4
 FOOTER_DEFAULT = "footer_default"
 FEED_ENABLED = "feed_enabled"
+AUTOPILOT_SUBMIT = "autopilot_submit_when_ready"
+SUBMIT_MODES = ("visible", "hidden")
+AUTOPILOT_DAILY_LIMIT = "autopilot_daily_limit"
+DEFAULT_DAILY_LIMIT, MIN_DAILY_LIMIT, MAX_DAILY_LIMIT = 25, 1, 200
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
@@ -80,3 +84,32 @@ def get_bool(conn: sqlite3.Connection, key: str, default: bool) -> bool:
 
 def set_bool(conn: sqlite3.Connection, key: str, value: bool) -> None:
     set_value(conn, key, "1" if value else "0")
+
+
+def get_submit_mode(conn: sqlite3.Connection) -> str:
+    """Autopilot's "Submit when ready": "visible" (default) or "hidden"."""
+    v = get_value(conn, AUTOPILOT_SUBMIT)
+    return v if v in SUBMIT_MODES else "visible"
+
+
+def set_submit_mode(conn: sqlite3.Connection, mode) -> str:
+    if mode not in SUBMIT_MODES:
+        raise ValueError("Submit when ready must be visible or hidden.")
+    set_value(conn, AUTOPILOT_SUBMIT, mode)
+    return mode
+
+
+def get_daily_limit(conn: sqlite3.Connection) -> int:
+    """Autopilot's most applications per rolling 24 hours (default 25, 1-200)."""
+    try:
+        n = int(get_value(conn, AUTOPILOT_DAILY_LIMIT))
+    except (TypeError, ValueError):
+        return DEFAULT_DAILY_LIMIT
+    return max(MIN_DAILY_LIMIT, min(MAX_DAILY_LIMIT, n))
+
+
+def set_daily_limit(conn: sqlite3.Connection, n) -> int:
+    if isinstance(n, bool) or not isinstance(n, int) or not MIN_DAILY_LIMIT <= n <= MAX_DAILY_LIMIT:
+        raise ValueError(f"Daily limit must be a whole number from {MIN_DAILY_LIMIT} to {MAX_DAILY_LIMIT}.")
+    set_value(conn, AUTOPILOT_DAILY_LIMIT, str(n))
+    return n

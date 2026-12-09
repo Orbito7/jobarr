@@ -8,6 +8,12 @@ cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 PY="$ROOT/.venv/bin/python"
 
+# Keep pytest's SQLite temp DBs on tmpfs when available (avoids ext4 fsync stalls).
+if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+  export TMPDIR="$(mktemp -d /dev/shm/jobarr-verify.XXXXXX)"
+  trap 'rm -rf "$TMPDIR"' EXIT
+fi
+
 [ -x "$PY" ] || { echo "Missing .venv (python3 -m venv .venv && .venv/bin/pip install -e . -r requirements.txt pytest)"; exit 1; }
 [ -d frontend/node_modules ] || { echo "Missing frontend/node_modules (cd frontend && npm ci)"; exit 1; }
 

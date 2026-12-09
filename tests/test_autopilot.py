@@ -13,11 +13,11 @@ import pytest
 from jobarr import plugins, db, runs
 from jobarr.plugin_api import import_autopilot_rows
 from jobarr.autopilot import (
-    UNMARKED_REASON, attention, get_row, needs_answers, queue_state, queue_view,
-    release_applied, request_apply, requeue, rows, set_applied, set_cancelled, set_failed,
+    UNMARKED_REASON, attention, get_row, needs_answers, queue_state, queue_view, queued,
+    claim, release_applied, request_apply, requeue, rows, set_applied, set_cancelled, set_failed,
     set_held_up, stale, statuses,
 )
-from tests.conftest import insert_job
+from tests.conftest import insert_job, switch_plugin, with_adapter
 from tests.test_api_runs import _write_snapshot
 
 SRC = "demo"
@@ -333,6 +333,46 @@ def test_needs_answers_only_lists_jobs_autopilot_is_waiting_on(cfg, conn):
     # autopilot stopped: it isn't waiting on answers any more
     set_cancelled(conn, SRC, JID)
     assert needs_answers(cfg, conn) == []
+
+
+def test_queued_lists_queued_tailoring_and_retry_wait_oldest_first(cfg, conn):
+    assert queued(cfg, conn) == []
+    _sent(cfg, conn, "queued", job_id="j1")          # still tailoring
+    _ready(cfg, conn, job_id="j2")                   # ready and queued
+    _ready(cfg, conn, job_id="j3")                   # ready, waiting out a retry delay
+    later = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat(timespec="seconds")
+    _set_row(conn, job_id="j3", retry_at=later)
+    for i, j in enumerate(("j1", "j2", "j3")):       # requested oldest first: j1, j2, j3
+        _set_row(conn, job_id=j, requested_at=f"2026-01-0{i + 1}T00:00:00+00:00")
+    got = queued(cfg, conn)
+    assert [(q["job_id"], q["state"]) for q in got] == [
+        ("j1", "tailoring"), ("j2", "queued"), ("j3", "retry_wait")]
+    assert got[0]["label"] == "Tailoring" and got[1]["label"] == "Ready · queued"
+    assert got[2]["label"].startswith("Ready · retry in ") and got[2]["retry_at"] == later
+    q0 = got[0]
+    assert {"source", "job_id", "posting_id", "company", "ref", "run_id", "title",
+            "organization", "state", "label", "retry_at", "url"} <= set(q0)
+    assert q0["title"] == "Data Intern" and q0["run_id"] is not None
+    assert queued(cfg, conn, limit=2) == got[:2]
+
+
+def test_queued_leaves_out_everything_else(cfg, conn):
+    _ready(cfg, conn, job_id="needs", questions=["Which project?"])
+    _ready(cfg, conn, job_id="warn", warnings=["R.pdf: 2 pages"])
+    _sent(cfg, conn, "skipped", job_id="low", fit=3)
+    _sent(cfg, conn, "failed", job_id="tf")
+    _ready(cfg, conn, job_id="held")
+    set_held_up(conn, SRC, "held", "press Submit yourself", None)
+    _ready(cfg, conn, job_id="cancelled")
+    set_cancelled(conn, SRC, "cancelled")
+    _ready(cfg, conn, job_id="applied")
+    set_applied(conn, SRC, "applied")
+    _ready(cfg, conn, job_id="user-applied")
+    _user(cfg, "applied", job_id="user-applied")
+    _ready(cfg, conn, job_id="ignored")
+    _user(cfg, "ignored", job_id="ignored")
+    _ready(cfg, conn, job_id="ok")
+    assert [q["job_id"] for q in queued(cfg, conn)] == ["ok"]
 
 
 # ------------------------------------------------------------------ queue_state labels
@@ -667,7 +707,8 @@ def test_queue_view_only_lists_its_source(cfg, conn):
     assert queue_state(cfg, conn, "demo", JID)["state"] == "queued"
     assert queue_state(cfg, conn, "other", JID)["state"] == "held_up"
     assert queue_view(cfg, conn, "nosuch") == {"next": None, "waiting": [], "needs_answers": [],
-                                               "held_up": [], "stopped": []}
+                                               "held_up": [], "stopped": [],
+                                               "limit": {"applied_24h": 0, "max": 25, "reached": False}}
 
 
 def test_queue_state_uses_its_own_sources_job_and_runs(cfg, conn):
@@ -797,4 +838,195 @@ def test_queue_has_no_next_when_off(cfg, conn):
     switch_plugin(cfg, SRC, False)
     view = queue_view(cfg, conn, SRC)
     assert view["next"] is None
-    assert set(view) == {"next", "waiting", "needs_answers", "held_up", "stopped"}
+    assert set(view) == {"next", "waiting", "needs_answers", "held_up", "stopped", "limit"}
+
+
+def test_queue_view_items_carry_the_job_url(cfg, conn):
+    _ready(cfg, conn)
+    item = _q(cfg, conn)["next"]
+    assert item["url"] == f"http://x/{JID}"
+    # a job with no stored url gives "" (never None)
+    w = db.write_conn(cfg.db_path)
+    try:
+        w.execute("UPDATE jobs SET url='' WHERE ats=? AND job_id=?", (SRC, JID))
+        w.commit()
+    finally:
+        w.close()
+    assert _q(cfg, conn)["next"]["url"] == ""
+
+
+def test_queue_view_url_comes_from_the_companions_apply_url(cfg, conn):
+    c2 = with_adapter(cfg, "applyurl", "def apply_url(self, job):\n    return job['url'] + '?apply=1'")
+    _ready(c2, conn, source="applyurl")
+    assert queue_view(c2, conn, "applyurl")["next"]["url"] == f"http://x/{JID}?apply=1"
+    stored = db.read_conn(c2.db_path)
+    try:
+        # the stored url is not rewritten
+        assert stored.execute("SELECT url FROM jobs WHERE ats='applyurl'").fetchone()[0] \
+            == f"http://x/{JID}"
+    finally:
+        stored.close()
+
+
+# ------------------------------------------------------------------ claim (atomic submit)
+def test_claim_is_atomic_and_never_retried(cfg, conn):
+    run = _ready(cfg, conn)
+    stamp = get_row(conn, SRC, JID)["requested_at"]
+    assert claim(conn, cfg, SRC, JID, run["id"], stamp) == (True, "claimed")
+    row = get_row(conn, SRC, JID)
+    assert row["status"] == "held_up" and row["held_step"] == "submit-unconfirmed"
+    # a second client or profile gets nothing, and the job is not offered again
+    ok, _ = claim(conn, cfg, SRC, JID, run["id"], stamp)
+    assert ok is False
+    assert _next_id(cfg, conn) is None
+    # confirmation still ends it
+    set_applied(conn, SRC, JID)
+    assert get_row(conn, SRC, JID)["status"] == "applied"
+
+
+@pytest.mark.parametrize("case", ["cancelled", "questions", "warnings", "run_id", "stale",
+                                  "off", "ignored", "unknown"])
+def test_claim_refused(cfg, conn, case):
+    snap = {"questions": {"questions": ["Which project?"]},
+            "warnings": {"warnings": ["R.pdf: 2 pages"]}}.get(case, {})
+    run = _ready(cfg, conn, **snap)
+    stamp, rid = get_row(conn, SRC, JID)["requested_at"], run["id"]
+    if case == "cancelled":
+        set_cancelled(conn, SRC, JID)
+    elif case == "run_id":
+        rid += 1
+    elif case == "stale":
+        stamp = "1999-01-01T00:00:00+00:00"
+    elif case == "off":
+        switch_plugin(cfg, SRC, False)
+    elif case == "ignored":
+        _user(cfg, "ignored")
+    elif case == "unknown":
+        assert claim(conn, cfg, SRC, "nope", rid, stamp)[0] is False
+        return
+    ok, reason = claim(conn, cfg, SRC, JID, rid, stamp)
+    assert ok is False and reason
+    assert get_row(conn, SRC, JID)["status"] == ("cancelled" if case == "cancelled" else "pending")
+
+
+def test_enrollments_in_the_same_second_get_strictly_increasing_stamps(conn):
+    stamps = [request_apply(conn, SRC, JID) for _ in range(5)]
+    assert stamps == sorted(set(stamps))
+    assert requeue(conn, SRC, JID) > stamps[-1]
+
+
+def test_claim_needs_a_stamp(cfg, conn):
+    run = _ready(cfg, conn)
+    assert claim(conn, cfg, SRC, JID, run["id"]) == (False, "Missing request stamp.")
+    assert claim(conn, cfg, SRC, JID, run["id"], "") == (False, "Missing request stamp.")
+    assert get_row(conn, SRC, JID)["status"] == "pending"
+
+
+def test_claim_lock_is_kept_by_send_requeue_and_cancel(cfg, conn):
+    run = _ready(cfg, conn)
+    stamp = get_row(conn, SRC, JID)["requested_at"]
+    assert claim(conn, cfg, SRC, JID, run["id"], stamp)[0] is True
+    before = get_row(conn, SRC, JID)
+    assert request_apply(conn, SRC, JID) == before["requested_at"]
+    assert requeue(conn, SRC, JID) is None
+    assert set_cancelled(conn, SRC, JID) is False
+    after = get_row(conn, SRC, JID)
+    for k in ("status", "requested_at", "last_error", "retry_at", "attempts", "held_step"):
+        assert after[k] == before[k], k
+    assert claim(conn, cfg, SRC, JID, run["id"], stamp)[0] is False
+
+
+def test_release_applied_keeps_the_submit_lock_of_a_claimed_row(cfg, conn):
+    run = _ready(cfg, conn)
+    stamp = get_row(conn, SRC, JID)["requested_at"]
+    assert claim(conn, cfg, SRC, JID, run["id"], stamp)[0] is True
+    set_applied(conn, SRC, JID)
+    assert release_applied(conn, SRC, JID) is True
+    row = get_row(conn, SRC, JID)
+    assert (row["status"], row["held_step"], row["last_error"], row["retry_at"]) == (
+        "held_up", "submit-unconfirmed", UNMARKED_REASON, None)
+    assert request_apply(conn, SRC, JID) == stamp
+    assert requeue(conn, SRC, JID) is None
+    after = get_row(conn, SRC, JID)
+    assert (after["status"], after["held_step"]) == ("held_up", "submit-unconfirmed")
+    assert claim(conn, cfg, SRC, JID, run["id"], stamp)[0] is False
+
+
+def test_request_apply_and_requeue_advance_past_a_newer_stored_stamp(conn):
+    def future():
+        return (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(timespec="microseconds")
+
+    request_apply(conn, SRC, JID)
+    newer = future()
+    conn.execute("UPDATE autopilot SET requested_at=? WHERE source=? AND job_id=?",
+                 (newer, SRC, JID))
+    second = request_apply(conn, SRC, JID)
+    assert second > newer and get_row(conn, SRC, JID)["requested_at"] == second
+    newer = (datetime.fromisoformat(second) + timedelta(days=1)).isoformat(timespec="microseconds")
+    conn.execute("UPDATE autopilot SET requested_at=? WHERE source=? AND job_id=?",
+                 (newer, SRC, JID))
+    third = requeue(conn, SRC, JID)
+    assert third > newer and get_row(conn, SRC, JID)["requested_at"] == third
+    assert not conn.in_transaction
+
+
+def test_matching_timeout_report_updates_the_reason_only(cfg, conn):
+    run = _ready(cfg, conn)
+    stamp = get_row(conn, SRC, JID)["requested_at"]
+    assert claim(conn, cfg, SRC, JID, run["id"], stamp)[0] is True
+    assert set_held_up(conn, SRC, JID, "other", "package-save") is False
+    assert get_row(conn, SRC, JID)["held_step"] == "submit-unconfirmed"
+    assert set_held_up(conn, SRC, JID, "Submit was pressed once...", "submit-unconfirmed") is True
+    row = get_row(conn, SRC, JID)
+    assert (row["status"], row["held_step"], row["last_error"]) == (
+        "held_up", "submit-unconfirmed", "Submit was pressed once...")
+
+
+def _progress(conn):
+    r = get_row(conn, SRC, JID)
+    return (r["progress_step"], r["progress_detail"], r["progress_at"])
+
+
+def test_request_apply_again_clears_stale_progress(conn):
+    from jobarr.autopilot import set_progress
+    request_apply(conn, SRC, JID)
+    assert set_progress(conn, SRC, JID, "fill", "x")
+    conn.execute("UPDATE autopilot SET status='cancelled' WHERE source=? AND job_id=?", (SRC, JID))
+    request_apply(conn, SRC, JID)
+    assert _progress(conn) == (None, None, None)
+
+
+def test_request_apply_keeps_progress_on_locked_row(conn):
+    from jobarr.autopilot import SUBMIT_CLAIMED_REASON, SUBMIT_LOCK_STEP, set_progress
+    request_apply(conn, SRC, JID)
+    conn.execute("UPDATE autopilot SET status='held_up', held_step=?, last_error=? WHERE job_id=?",
+                 (SUBMIT_LOCK_STEP, SUBMIT_CLAIMED_REASON, JID))
+    assert set_progress(conn, SRC, JID, "submit", "y")
+    request_apply(conn, SRC, JID)
+    assert _progress(conn)[0] == "submit"
+
+
+def test_held_up_claimed_row_clears_progress_but_keeps_lock(conn):
+    from jobarr.autopilot import SUBMIT_CLAIMED_REASON, SUBMIT_LOCK_STEP, set_progress
+    request_apply(conn, SRC, JID)
+    conn.execute("UPDATE autopilot SET status='held_up', held_step=?, last_error=? WHERE job_id=?",
+                 (SUBMIT_LOCK_STEP, SUBMIT_CLAIMED_REASON, JID))
+    assert set_progress(conn, SRC, JID, "submit", "y")
+    assert set_held_up(conn, SRC, JID, "tab closed", None) is False
+    row = get_row(conn, SRC, JID)
+    assert _progress(conn) == (None, None, None)
+    assert (row["status"], row["held_step"]) == ("held_up", SUBMIT_LOCK_STEP)
+    assert row["last_error"] == SUBMIT_CLAIMED_REASON
+
+
+def test_set_progress_rejects_retry_wait_and_refined_claim(conn):
+    from jobarr.autopilot import SUBMIT_LOCK_STEP, set_progress
+    request_apply(conn, SRC, JID)
+    future = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn.execute("UPDATE autopilot SET retry_at=? WHERE job_id=?", (future, JID))
+    assert set_progress(conn, SRC, JID, "fill", "late") is False
+    assert _progress(conn) == (None, None, None)
+    conn.execute("UPDATE autopilot SET retry_at=NULL, status='held_up', held_step=?,"
+                 " last_error='Timed out' WHERE job_id=?", (SUBMIT_LOCK_STEP, JID))
+    assert set_progress(conn, SRC, JID, "fill", "late") is False
+    assert _progress(conn) == (None, None, None)
