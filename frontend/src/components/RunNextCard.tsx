@@ -148,6 +148,7 @@ export type NextCardProps = {
   onMark: () => void;
   // tailoring
   queued?: boolean;
+  stopping?: boolean; // running, and a stop was asked for
   progress?: string | null;
   onCancel?: () => void;
   // stopped
@@ -230,13 +231,11 @@ export function NextCard(p: NextCardProps) {
               {p.progress && <p className="truncate font-mono text-[11px] text-faint">{p.progress}</p>}
             </div>
           )}
-          {p.queued && (
-            <Actions>
-              <button type="button" className={btn} disabled={p.busy} onClick={p.onCancel}>
-                {p.busy ? "Canceling..." : "Cancel"}
-              </button>
-            </Actions>
-          )}
+          <Actions>
+            <button type="button" className={btn} disabled={p.busy || p.stopping} onClick={p.onCancel}>
+              {p.stopping ? "Stopping…" : p.busy ? "Canceling..." : "Cancel"}
+            </button>
+          </Actions>
         </Card>
       );
 

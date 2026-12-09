@@ -52,13 +52,14 @@ def test_recover_orphaned_running(conn):
     assert r["status"] == "failed" and r["error"] == "worker restarted during run"
 
 
-def test_cancel_only_queued(conn):
+def test_cancel_queued_now_running_on_request(conn):
     a = _mk(conn, "a")
     b = _mk(conn, "b")
-    assert runs.cancel_run(conn, b) is True
+    assert runs.cancel_run(conn, b) == "canceled"
     assert runs.get_run(conn, b)["status"] == "canceled"
     runs.claim_next(conn)
-    assert runs.cancel_run(conn, a) is False
+    assert runs.cancel_run(conn, a) == "stopping"
+    assert runs.get_run(conn, a)["status"] == "running"
 
 
 def test_worker_state_stale(conn):

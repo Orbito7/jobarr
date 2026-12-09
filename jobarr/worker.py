@@ -84,6 +84,14 @@ class WorkerStopping(BaseException):
     (kill the process group, restore PDFs) runs but nothing swallows it."""
 
 
+class RunCanceled(BaseException):
+    """The user asked to stop this run while it runs. A BaseException for the same reason as
+    WorkerStopping: the run's cleanup (kill the group, restore PDFs) runs, nothing swallows it."""
+
+
+CANCELED_ERROR = "Canceled while running"
+
+
 def _loaded(run: dict):
     """The loaded adapter for the run's source, or None (a feed or pasted job)."""
     source = run.get("job_ats")
@@ -237,16 +245,26 @@ def _result_sig(path: Path):
     return (st.st_mtime_ns, st.st_size)
 
 
-def _wait_with_heartbeat(proc: subprocess.Popen, timeout_s: float, heartbeat) -> int:
+def _wait_with_heartbeat(proc: subprocess.Popen, timeout_s: float, heartbeat,
+                         cancel_requested=None) -> int:
     """Wait for proc, checking for a stop request every STOP_POLL_S (raising WorkerStopping in
     this run's thread: SIGTERM itself only sets _stop, so it never lands in the middle of a DB
     or tracker write) and calling heartbeat() every HEARTBEAT_S so the Runs page doesn't show a
-    long run as "Worker offline". Raises subprocess.TimeoutExpired at the deadline."""
+    long run as "Worker offline". `cancel_requested()` (a cheap DB read) is checked every poll and
+    raises RunCanceled. Raises subprocess.TimeoutExpired at the deadline."""
     deadline = time.monotonic() + timeout_s
     next_beat = time.monotonic() + HEARTBEAT_S
     while True:
         if _stop:
             raise WorkerStopping()
+        if cancel_requested is not None:
+            try:
+                asked = cancel_requested()
+            except Exception as e:  # noqa: BLE001 - a busy DB must not abort the run
+                asked = False
+                print(f"worker cancel check error: {e}", file=sys.stderr, flush=True)
+            if asked:
+                raise RunCanceled()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(proc.args, timeout_s)
@@ -263,7 +281,8 @@ def _wait_with_heartbeat(proc: subprocess.Popen, timeout_s: float, heartbeat) ->
 
 def _execute(cfg, run: dict, claude_bin: str, timeout_s: float, heartbeat=None,
              memory_md: str = "", master_tex: Optional[str] = None,
-             prof: Optional[dict] = None, footer: bool = True) -> tuple:
+             prof: Optional[dict] = None, footer: bool = True,
+             cancel_requested=None) -> tuple:
     """Return (status, fit, error). A revise that does not end `done` gets the
     previous PDFs back, so a half-finished recompile never replaces them."""
     out_dir = Path(cfg.repo_path) / run["out_folder"]
@@ -271,7 +290,7 @@ def _execute(cfg, run: dict, claude_bin: str, timeout_s: float, heartbeat=None,
     status = "failed"
     try:
         status, fit, error = _run_claude(cfg, run, claude_bin, timeout_s, heartbeat, memory_md,
-                                         master_tex, prof, footer)
+                                         master_tex, prof, footer, cancel_requested)
         return status, fit, error
     finally:
         if status != "done":
@@ -282,7 +301,8 @@ def _execute(cfg, run: dict, claude_bin: str, timeout_s: float, heartbeat=None,
 
 def _run_claude(cfg, run: dict, claude_bin: str, timeout_s: float, heartbeat,
                 memory_md: str = "", master_tex: Optional[str] = None,
-                prof: Optional[dict] = None, footer: bool = True) -> tuple:
+                prof: Optional[dict] = None, footer: bool = True,
+                cancel_requested=None) -> tuple:
     repo = Path(cfg.repo_path)
     out_dir = repo / run["out_folder"]
     runs_dir = Path(cfg.runs.runs_dir)
@@ -333,7 +353,7 @@ def _run_claude(cfg, run: dict, claude_bin: str, timeout_s: float, heartbeat,
             stdout=so, stderr=se, start_new_session=True, env=agent_guard.agent_env(os.environ),
         )
         try:
-            code = _wait_with_heartbeat(proc, timeout_s, heartbeat)
+            code = _wait_with_heartbeat(proc, timeout_s, heartbeat, cancel_requested)
         except subprocess.TimeoutExpired:
             _kill_group(proc)
             return "failed", None, f"timed out after {timeout_s / 60:g} min"
@@ -604,8 +624,11 @@ def process_run(cfg, conn, run: dict, *, claude_bin: str, timeout_s: float,
                 status, fit, error = _execute(
                     cfg, run, claude_bin, timeout_s, heartbeat=heartbeat, memory_md=_memory_md(conn),
                     master_tex=master["content"], prof=prof, footer=footer,
+                    cancel_requested=lambda: runs.cancel_requested(conn, run["id"]),
                 )
                 claude_ran = True
+    except RunCanceled:
+        status, fit, error = "canceled", None, CANCELED_ERROR
     except WorkerStopping:
         status, fit, error = "failed", None, "worker stopped during run"
     except Exception as e:  # noqa: BLE001 - any failure must finish the run
@@ -630,7 +653,8 @@ def process_run(cfg, conn, run: dict, *, claude_bin: str, timeout_s: float,
             conn, run["id"], status, fit=fit, error=error))
     if status == "done" and run["kind"] == "revise":
         _apply_memory_updates(cfg, conn, run)
-    _ping(cfg, run, status)
+    if status != "canceled":  # the user asked for it: no ping
+        _ping(cfg, run, status)
     return status
 
 

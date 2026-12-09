@@ -199,6 +199,12 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
 
   async function cancel() {
     if (busy) return;
+    if (
+      data?.run.status === "running" &&
+      !window.confirm("Stop this run? Claude's work so far is discarded.")
+    ) {
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -380,7 +386,7 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
   };
   let card: React.ReactNode;
   if (tailoring) {
-    card = <NextCard {...common} kind="tailoring" queued={run.status === "queued"} progress={lastLine} onCancel={cancel} />;
+    card = <NextCard {...common} kind="tailoring" queued={run.status === "queued"} stopping={run.status === "running" && !!run.cancel_requested_at} progress={lastLine} onCancel={cancel} />;
   } else if (!done) {
     card = (
       <NextCard
@@ -511,7 +517,7 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span aria-live="polite">
-            <RunStatusPill status={run.status} fit={null} />
+            <RunStatusPill status={run.status} fit={null} stopping={!!run.cancel_requested_at} />
           </span>
           {fit !== null && (
             <span className="tnum inline-flex h-[20px] items-center rounded border border-line bg-elevated px-1.5 text-[11px] font-semibold text-muted">

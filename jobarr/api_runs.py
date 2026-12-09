@@ -626,9 +626,14 @@ def create_runs_api(cfg: Config) -> Blueprint:
         try:
             if runs.get_run(conn, run_id) is None:
                 return _err("Run not found.", 404)
-            if not runs.cancel_run(conn, run_id):
-                return _err("Only queued runs can be canceled.", 409)
-            return jsonify({"ok": True, "run": run_dict(runs.get_run(conn, run_id))})
+            outcome = runs.cancel_run(conn, run_id)
+            if outcome is None:
+                return _err("Only queued or running runs can be canceled.", 409)
+            body = {"ok": True, "run": run_dict(runs.get_run(conn, run_id))}
+            if outcome == "stopping":
+                body["stopping"] = True
+                return jsonify(body), 202
+            return jsonify(body)
         finally:
             conn.close()
 

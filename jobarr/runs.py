@@ -120,6 +120,7 @@ _ADDED = (
     ("resume_drafts", "details_json", "TEXT"),
     ("runs", "footer", "INTEGER"),  # NULL on rows from before the per-application footer
     ("runs", "change_request", "TEXT"),  # what the user asked to change; NULL when none
+    ("runs", "cancel_requested_at", "TEXT"),  # set while running: the worker stops the run
 )
 
 
@@ -378,12 +379,33 @@ def requeue_for_limit(conn: sqlite3.Connection, run_id: int, error: str,
     return status
 
 
-def cancel_run(conn: sqlite3.Connection, run_id: int) -> bool:
-    cur = conn.execute(
-        "UPDATE runs SET status='canceled', finished_at=? WHERE id=? AND status='queued'",
-        (_now(), run_id),
-    )
-    return cur.rowcount > 0
+def cancel_run(conn: sqlite3.Connection, run_id: int) -> Optional[str]:
+    """Cancel a run. A queued run is canceled at once ("canceled"). A running run only gets
+    `cancel_requested_at`: the worker sees it within a poll, kills the run and finishes it
+    canceled ("stopping"; asking again changes nothing). None: it already finished."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+        outcome = None
+        if row is not None and row["status"] == "queued":
+            conn.execute("UPDATE runs SET status='canceled', finished_at=? WHERE id=?",
+                         (_now(), run_id))
+            outcome = "canceled"
+        elif row is not None and row["status"] == "running":
+            conn.execute("UPDATE runs SET cancel_requested_at=COALESCE(cancel_requested_at, ?)"
+                         " WHERE id=?", (_now(), run_id))
+            outcome = "stopping"
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return outcome
+
+
+def cancel_requested(conn: sqlite3.Connection, run_id: int) -> bool:
+    """True once a running run has been asked to stop (a cheap single-row read)."""
+    row = conn.execute("SELECT cancel_requested_at FROM runs WHERE id=?", (run_id,)).fetchone()
+    return bool(row and row[0])
 
 
 def set_master_version(conn: sqlite3.Connection, run_id: int, vid: int) -> None:
