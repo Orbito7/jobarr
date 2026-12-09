@@ -329,6 +329,7 @@ export interface Run {
   autoapply_retry_at?: string | null;
   autoapply_progress?: AutoapplyProgress | null; // run detail: the extension's live progress while applying
   applied_at?: string | null; // run detail: when autopilot applied
+  autopilot_tracked?: boolean; // autopilot is working this run's job (Sent or held up): Remove from Runs waits until it is stopped
   history?: RunHistory | null; // set on /api/runs: why the run left In progress
 }
 
@@ -383,9 +384,10 @@ export interface AutopilotAttention {
   source: string;
   job_id: string;
   ref: string | null;
-  status: "held_up" | "failed" | "low_fit" | "tailor_failed";
+  status: "held_up" | "failed" | "low_fit" | "tailor_failed" | "tailor_canceled";
   warnings?: boolean; // held up only for check warnings: Looks fine releases it
   step?: string | null; // where autopilot stopped
+  held_questions?: HeldQuestion[];
   last_error: string | null;
   attempts: number;
   run_id: number | null;
@@ -412,7 +414,7 @@ export interface AutopilotQueued {
   run_id: number | null;
   title: string;
   organization: string;
-  state: "queued" | "tailoring" | "answering" | "retry_wait";
+  state: "queued" | "tailoring" | "answering" | "retry_wait" | "applying"; // applying: the extension claimed the submit
   label: string;
   retry_at: string | null;
   url: string;
@@ -436,6 +438,7 @@ export interface ReadyToApply {
   autoapply: AutoapplyStatus | null;
   last_error: string | null;
   autopilot_ready?: boolean; // the job's board takes autopilot
+  held_questions?: HeldQuestion[];
 }
 
 export interface RunsResponse {

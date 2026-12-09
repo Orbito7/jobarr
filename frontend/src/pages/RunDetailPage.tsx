@@ -9,6 +9,7 @@ import { ChevronLeft, FileDoc } from "../components/icons";
 import { safeHttpUrl } from "../lib/format";
 import { bumpCounts } from "../lib/useCounts";
 import { runPollMs } from "../lib/progress";
+import { canRemoveRun } from "../lib/runsBoard";
 import { usePolling } from "../lib/usePolling";
 import { NextCard } from "../components/RunNextCard";
 import { RunJdEditor } from "../components/RunJdEditor";
@@ -546,7 +547,7 @@ export function RunDetailPage({ id, config, onNavigate }: { id: number; config: 
           <span aria-live="polite">
             <RunStatusPill status={run.status} fit={null} stopping={!!run.cancel_requested_at} />
           </span>
-          {!run.archived_at && ["failed", "canceled", "skipped"].includes(run.status) && (
+          {!run.archived_at && canRemoveRun(run) && (
             <button type="button" onClick={() => void setRemoved(true)} disabled={busy} className={quietBtn}>
               Remove from Runs
             </button>

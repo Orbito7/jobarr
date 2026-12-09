@@ -361,6 +361,8 @@ export function NextCard(p: NextCardProps) {
       const questions = p.held ?? [];
       // file questions are attached on the site, so they aren't counted as answers to give here
       const toAnswer = questions.filter((q) => q.type !== "file").length;
+      // the reason names an upload that failed: say that, not the generic "answers" copy
+      const uploadFailed = /\b(upload|attach)/i.test(p.heldReason ?? "");
       return (
         <Card
           tone="warn"
@@ -372,9 +374,10 @@ export function NextCard(p: NextCardProps) {
                 : "Autopilot set this one aside"
           }
           body={
-            questions.length
+            toAnswer > 0 && !uploadFailed
               ? "The form asked things Jobarr has no answer for. Your answers are saved for later applications too."
-              : (p.heldReason ?? "Autopilot couldn't finish this application.")
+              : (p.heldReason ??
+                (questions.length ? "The form wants a file Jobarr can't attach for you." : "Autopilot couldn't finish this application."))
           }
         >
           {questions.map((h) => {

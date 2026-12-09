@@ -1,6 +1,6 @@
 // The Runs page as one board: every item the API returns lands in exactly one section.
 // Pure (no React): RunsPage feeds it the /api/runs reply, RunsBoard draws the result.
-import type { AppConfig, AutoapplyProgress, AutopilotAttention, Run, RunHistory, RunsResponse } from "./types";
+import type { AppConfig, AutoapplyProgress, AutopilotAttention, HeldQuestion, Run, RunHistory, RunsResponse } from "./types";
 
 export type Kind = "Tailoring" | "Revision" | "Autopilot";
 
@@ -42,8 +42,11 @@ export interface Board {
 
 export const SELECT_CAP = 25;
 
-// Runs the user can remove from Runs (the API refuses the rest).
+// Runs the user can remove from Runs (the API refuses the rest, and a run whose job autopilot is
+// still working: stop autopilot first).
 const ARCHIVABLE: string[] = ["failed", "canceled", "skipped"];
+export const canRemoveRun = (r: { status: string; autopilot_tracked?: boolean }) =>
+  ARCHIVABLE.includes(r.status) && !r.autopilot_tracked;
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -53,6 +56,16 @@ export function missingQuestions(text: string | null | undefined): string[] | nu
   const m = text ? MISSING_Q.exec(text) : null;
   if (!m) return null;
   const qs = m[1].split(/;\s*/).map((q) => q.trim().replace(/\.$/, "")).filter(Boolean);
+  return qs.length > 0 ? qs : null;
+}
+
+// The held-up reason's questions without the file ones: a file is attached on the site, so it is
+// not a question to answer here. `held` (the form's open questions) says which ones are files.
+export function questionsToAnswer(text: string | null | undefined, held?: HeldQuestion[]): string[] | null {
+  const all = missingQuestions(text);
+  if (!all) return null;
+  const files = new Set((held ?? []).filter((h) => h.type === "file").map((h) => h.question.trim().toLowerCase()));
+  const qs = all.filter((q) => !files.has(q.toLowerCase()));
   return qs.length > 0 ? qs : null;
 }
 
@@ -128,7 +141,7 @@ export function buildBoard(
       appliedAct(r.source, r.company, r.job_id),
       removeAct(r.source, r.company, r.job_id, r.company_name || r.title),
     ];
-    const qs = missingQuestions(r.last_error);
+    const qs = questionsToAnswer(r.last_error, r.held_questions);
     if (r.autoapply === "held_up") {
       needs.push({
         ...base,
@@ -188,7 +201,7 @@ export function buildBoard(
       action: { label: "Retry", act: { t: "rerun", runId: r.id } },
       menu: [
         { label: "Open run", act: { t: "open", runId: r.id } },
-        { label: "Remove from Runs", act: { t: "archive", runId: r.id, name: r.title } },
+        ...(canRemoveRun(r) ? [{ label: "Remove from Runs", act: { t: "archive", runId: r.id, name: r.title } as Act }] : []),
       ],
     });
   }
@@ -216,6 +229,17 @@ export function buildBoard(
         status: "Tailoring, then autopilot applies",
         action: q.run_id !== null ? { label: "Open", act: { t: "open", runId: q.run_id } } : { label: "Stop", act: stop },
         menu: q.run_id !== null ? [{ label: "Stop autopilot for this job", act: stop }, ...menu.slice(1)] : menu,
+      });
+      continue;
+    }
+    if (q.state === "applying") {
+      // the extension claimed the submit: in flight, waiting for the site's confirmation
+      applying.push({
+        ...base,
+        status: "Submitting, waiting for confirmation",
+        progress: q.progress ?? null,
+        action: q.run_id !== null ? { label: "Open", act: { t: "open", runId: q.run_id } } : { label: "Open", act: { t: "posting", url: q.url } },
+        menu,
       });
       continue;
     }
@@ -260,7 +284,7 @@ export function buildBoard(
       status: r.history ? `${historyTag(r)}, ${when}` : `${capitalize(r.status)}, ${when}`,
       runId: r.id,
       action: { label: "Open", act: { t: "open", runId: r.id } },
-      menu: ARCHIVABLE.includes(r.status)
+      menu: canRemoveRun(r)
         ? [
             { label: "Open run", act: { t: "open", runId: r.id } },
             { label: "Remove from Runs", act: { t: "archive", runId: r.id, name: r.title } },
@@ -297,8 +321,8 @@ function attentionRow(a: AutopilotAttention, kindOf: (id: number | null) => Kind
     runId: a.run_id,
   };
   const open: Act | null = a.run_id !== null ? { t: "open", runId: a.run_id } : null;
-  const missing = missingQuestions(a.last_error) ?? missingQuestions(a.label);
-  const tailorStop = a.status === "low_fit" || a.status === "tailor_failed";
+  const missing = questionsToAnswer(a.last_error, a.held_questions) ?? questionsToAnswer(a.label, a.held_questions);
+  const tailorStop = a.status === "low_fit" || a.status === "tailor_failed" || a.status === "tailor_canceled";
   const menu: { label: string; act: Act }[] = [];
   if (a.status === "low_fit" && a.run_id !== null) menu.push({ label: "Tailor anyway", act: { t: "rerun", runId: a.run_id } });
   if (a.warnings && a.run_id !== null) menu.push({ label: "Looks fine", act: { t: "looksFine", runId: a.run_id } });
@@ -309,11 +333,11 @@ function attentionRow(a: AutopilotAttention, kindOf: (id: number | null) => Kind
   if (a.company) menu.push({ label: "Remove", act: { t: "remove", source: a.source, company: a.company, jobId: a.job_id, name: a.organization || a.ref || a.job_id } });
   const checkAct: Act = open ?? { t: "requeue", source: a.source, jobId: a.job_id };
 
-  if (a.status === "tailor_failed") {
+  if (a.status === "tailor_failed" || a.status === "tailor_canceled") {
     return {
       ...base,
       kind: kindOf(a.run_id),
-      status: "Tailoring failed",
+      status: a.status === "tailor_canceled" ? "Tailoring canceled" : "Tailoring failed",
       action: a.run_id !== null ? { label: "Retry", act: { t: "rerun", runId: a.run_id } } : { label: "Check", act: checkAct },
       menu,
     };

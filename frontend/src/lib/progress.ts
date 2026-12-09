@@ -40,7 +40,7 @@ export function progressText(p: AutoapplyProgress, now = Date.now()): string {
 
 const SUBMIT_LOCK_STEP = "submit-unconfirmed";
 // Autopilot states that move within seconds: Claude writing answers, tailoring, the extension about to claim or applying.
-const AUTOPILOT_FAST_STATES = ["answering", "tailoring", "queued"];
+const AUTOPILOT_FAST_STATES = ["answering", "tailoring", "queued", "applying"];
 
 /** The run's own work: queued or running (a cancel in flight is still running). */
 export const runInFlight = (r: { status: string }) => r.status === "queued" || r.status === "running";
@@ -68,11 +68,25 @@ export function runsPollMs(res: RunsResponse | null | undefined): number | null 
   return POLL_IDLE_MS;
 }
 
-/** Refresh pace for a jobs list (Jobs, Saved): 3 s while a row's run is moving, 10 s while autopilot has
- * a row (the badge goes Sent to autopilot, then Applied or Held), else none. */
-export function jobsPollMs(rows: { run: { status: string } | null; autoapply?: string | null }[] | undefined): number | null {
+/** How often a jobs list (Jobs, Saved) refreshes while something is moving. Every refresh scans the
+ * whole feed database, so this is slower than the Runs page; Runs carries the fast live progress. */
+export const JOBS_ACTIVE_MS = 12_000;
+
+type JobPollRow = {
+  run: { status: string } | null;
+  autoapply?: string | null;
+  autoapply_step?: string | null;
+  user_status?: string | null;
+};
+
+/** Refresh pace for a jobs list: 12 s while a row's run is moving, autopilot has a row (the badge goes
+ * Sent to autopilot, then Applied or Held) or the extension claimed a submit and waits for the
+ * confirmation; otherwise none. */
+export function jobsPollMs(rows: JobPollRow[] | undefined): number | null {
   if (!rows) return null;
-  if (rows.some((j) => j.run && runInFlight(j.run))) return POLL_ACTIVE_MS;
-  if (rows.some((j) => j.autoapply === "pending")) return 10_000;
-  return null;
+  const moving = (j: JobPollRow) =>
+    (j.run && runInFlight(j.run)) ||
+    j.autoapply === "pending" ||
+    (j.autoapply_step === SUBMIT_LOCK_STEP && j.autoapply !== "applied" && !["applied", "ignored"].includes(j.user_status ?? ""));
+  return rows.some(moving) ? JOBS_ACTIVE_MS : null;
 }
