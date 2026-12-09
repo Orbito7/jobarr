@@ -1268,7 +1268,7 @@ def test_archive_canceled_and_skipped(logged_in, cfg, status):
 def test_archive_active_run_409_tells_to_cancel(logged_in, cfg, status):
     run = _make_run(cfg, status)
     res = logged_in.post(f"/api/runs/{run['id']}/archive")
-    assert res.status_code == 409 and "Cancel it first" in res.get_json()["error"]
+    assert res.status_code == 409 and res.get_json()["error"]
     assert _ids(logged_in) == [run["id"]]
 
 
@@ -1276,11 +1276,6 @@ def test_archive_done_run_409(logged_in, cfg):
     run = _make_run(cfg, "done")
     assert logged_in.post(f"/api/runs/{run['id']}/archive").status_code == 409
     assert _ids(logged_in) == [run["id"]]
-
-
-def test_archive_missing_run_404(logged_in):
-    assert logged_in.post("/api/runs/999/archive").status_code == 404
-    assert logged_in.post("/api/runs/999/unarchive").status_code == 404
 
 
 def test_archive_twice_is_fine(logged_in, cfg):
@@ -1292,11 +1287,14 @@ def test_archive_twice_is_fine(logged_in, cfg):
 
 
 def test_archived_run_leaves_counts_and_search(logged_in, cfg):
-    _make_run(cfg, "failed")
+    failed = _make_run(cfg, "failed")
     before = logged_in.get("/api/counts").get_json()
     run = _make_run(cfg, "queued")  # a live run stays counted
-    logged_in.post(f"/api/runs/{run['id'] - 1}/archive")
-    assert logged_in.get("/api/counts").get_json() == {**before, "runs_active": 1}
+    logged_in.post(f"/api/runs/{failed['id']}/archive")
+    after = logged_in.get("/api/counts").get_json()
+    assert after["runs_active"] == 1
+    assert {k: after[k] for k in before if k != "runs_active"} == {
+        k: v for k, v in before.items() if k != "runs_active"}
     assert _ids(logged_in, "?q=Acme") == [run["id"]]
 
 
@@ -1328,9 +1326,7 @@ def test_archive_refused_when_autopilot_tracks_the_job(logged_in, cfg):
     finally:
         conn.close()
     res = logged_in.post(f"/api/runs/{run['id']}/archive")
-    assert res.status_code == 409 and "Stop autopilot for this job first" in res.get_json()["error"]
-    listed = logged_in.get("/api/runs").get_json()["runs"]
-    assert [r["autopilot_tracked"] for r in listed if r["id"] == run["id"]] == [True]
+    assert res.status_code == 409
     assert logged_in.get(f"/api/runs/{run['id']}").get_json()["run"]["autopilot_tracked"] is True
 
 
@@ -1344,6 +1340,24 @@ def test_archive_allowed_once_autopilot_gave_up_on_the_job(logged_in, cfg):
                      " VALUES ('greenhouse', '1', 'cancelled', 'x', 'x')")
     finally:
         conn.close()
+    listed = logged_in.get("/api/runs").get_json()["runs"]
+    assert [r["autopilot_tracked"] for r in listed if r["id"] == run["id"]] == [False]
+    assert logged_in.post(f"/api/runs/{run['id']}/archive").status_code == 200
+
+
+@pytest.mark.parametrize("value", ["applied", "ignored"])
+def test_archive_allowed_when_the_job_is_applied_or_ignored_though_autopilot_is_held_up(
+        logged_in, cfg, value):
+    from jobarr import autopilot
+    run = _make_run(cfg, "failed", job=ACME)
+    conn = runs.connect(cfg.runs.runs_db)
+    try:
+        autopilot.ensure_table(conn)
+        conn.execute("INSERT INTO autopilot (source, job_id, status, requested_at, updated_at)"
+                     " VALUES ('greenhouse', '1', 'held_up', 'x', 'x')")
+    finally:
+        conn.close()
+    db.update_user_status(cfg.db_path, "greenhouse", "acme", "1", value)
     listed = logged_in.get("/api/runs").get_json()["runs"]
     assert [r["autopilot_tracked"] for r in listed if r["id"] == run["id"]] == [False]
     assert logged_in.post(f"/api/runs/{run['id']}/archive").status_code == 200

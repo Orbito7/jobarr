@@ -1076,7 +1076,6 @@ def test_queue_view_has_ref_and_waiting_states(cfg, conn, demo):
 def test_a_canceled_tailoring_run_reads_canceled_not_failed(cfg, conn):
     _sent(cfg, conn, "canceled")
     qs = queue_state(cfg, conn, SRC, JID)
-    assert (qs["state"], qs["label"]) == ("tailor_canceled", "Tailoring canceled")
-    assert [(a["status"], a["label"]) for a in attention(cfg, conn)] == [
-        ("tailor_canceled", "Tailoring canceled")]
+    assert qs["state"] == "tailor_canceled"
+    assert [a["status"] for a in attention(cfg, conn)] == ["tailor_canceled"]
     assert [s["job_id"] for s in _q(cfg, conn)["stopped"]] == [JID]

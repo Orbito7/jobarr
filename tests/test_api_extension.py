@@ -870,6 +870,9 @@ def test_timeout_report_refines_the_reason_but_keeps_the_lock(ext, demo):
     row = _row(demo)
     assert row["last_error"] == msg and row["held_step"] == "submit-unconfirmed"
     assert _claim(ext, run_id=run["id"], requested_at=stamp).status_code == 409
+    # a retry report cannot put it back
+    _result(ext, JID, "failed", error="x")
+    assert _row(demo)["status"] == "held_up"
 
 
 def test_profile_read_for_the_extension_carries_every_form_field(ext):

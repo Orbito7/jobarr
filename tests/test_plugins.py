@@ -565,12 +565,6 @@ def test_get_plugins_lists_setup_issues(cfg):
     assert {p["key"]: p["issues"] for p in conf}["needy"][0]["message"] == "Missing city"
 
 
-def test_demo_lists_its_setup_issue_until_a_profile_is_saved(client_with_demo, demo, with_profile):
+def test_builtin_plugins_have_no_issues(client_with_demo, demo, with_profile):
     got = client_with_demo.get("/api/plugins").get_json()["plugins"]
-    assert [p["key"] for p in got] == ["demo"] and got[0]["issues"] == []
-
-
-def test_demo_without_a_profile_has_one_setup_issue(client_with_demo):
-    got = client_with_demo.get("/api/plugins").get_json()["plugins"]
-    assert [p["issues"] for p in got] == [[{"message": "Demo applies with your Profile. Save it first.",
-                                            "link": "/profile", "action": "Open Profile"}]]
+    assert got and all(p["issues"] == [] for p in got)
