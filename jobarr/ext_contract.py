@@ -31,6 +31,14 @@ FEATURES = (
     "next_run_id",         # queue.next.run_id: the ready run to name in the claim
 )
 
+# The steps an extension names in POST <source>/queue/<job_id>/progress (`step`), in order.
+# Other words are accepted and shown as they are.
+PROGRESS_STEPS = ("open", "answers", "fill", "check", "submit")
+# Seconds without a progress report after which the screens call an apply "stuck".
+STUCK_AFTER_S = 90
+# queue.waiting[].state: why a job is listed but not offered as `next` yet.
+WAITING_STATES = ("tailoring", "answering", "retry_wait")
+
 STR, INT, BOOL = "str", "int", "bool"
 _TYPES = {STR: str, INT: int, BOOL: bool, "dict": dict, "list": list}
 
@@ -39,6 +47,7 @@ _TYPES = {STR: str, INT: int, BOOL: bool, "dict": dict, "list": list}
 STATE = {"state": STR, "run_id": "int?", "open_questions": BOOL, "warnings": BOOL}
 ITEM = {"source": STR, "job_id": STR, "posting_id": STR, "company": STR, "ref": "str?",
         "title": STR, "organization": STR}
+WAITING = {**ITEM, "state": STR}
 NEXT = {**ITEM, "requested_at": STR, "label": STR, "url": STR, "attempts": INT,
         "run_id": "int?"}
 
@@ -52,7 +61,7 @@ SHAPES = {
     "ready": {"ok": BOOL, "jobs": [{"job_id": STR, "posting_id": STR, "title": STR,
                                     "organization": STR, "state": STATE}]},
     "answers": {"ok": BOOL, "answers": [{"question": STR, "answer": STR}]},
-    "queue": {"ok": BOOL, "next": {"?": NEXT}, "waiting": [ITEM], "needs_answers": [ITEM],
+    "queue": {"ok": BOOL, "next": {"?": NEXT}, "waiting": [WAITING], "needs_answers": [ITEM],
               "held_up": [ITEM], "stopped": [ITEM],
               "limit": {"applied_24h": INT, "max": INT, "reached": BOOL}},
     "claim": {"ok": BOOL, "source": STR, "job_id": STR, "run_id": INT},
@@ -109,7 +118,8 @@ def problems(name: str, body) -> list[str]:
 
 def as_json() -> dict:
     return {"api": API, "features": list(FEATURES), "replies": SHAPES, "requests": REQUESTS,
-            "report_results": list(REPORT_RESULTS)}
+            "report_results": list(REPORT_RESULTS), "progress_steps": list(PROGRESS_STEPS),
+            "stuck_after_s": STUCK_AFTER_S, "waiting_states": list(WAITING_STATES)}
 
 
 if __name__ == "__main__":

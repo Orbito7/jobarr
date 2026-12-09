@@ -51,6 +51,8 @@ def test_the_whole_apply_flow_keeps_the_contract(ext, demo):
     # not tailored yet: nothing to apply
     q = _ok("queue", ext.get("/api/ext/demo/queue", headers=H))
     assert q["next"] is None and [i["job_id"] for i in q["waiting"]] == [JID]
+    assert [i["state"] for i in q["waiting"]] == ["tailoring"]
+    assert q["waiting"][0]["state"] in ext_contract.WAITING_STATES
     # the run finishes; the queue offers the job with the run to claim
     run = ready_demo_run(demo, ext)
     freetext.save(demo.runs.runs_dir, run["id"], [
@@ -131,6 +133,15 @@ def test_problems_finds_missing_and_wrong_fields():
                                                      "reached": False}})
     assert ext_contract.problems("answers", {"ok": True, "answers": "no"}) == [
         "answers.answers: expected a list"]
+
+
+def test_the_contract_constants():
+    assert ext_contract.PROGRESS_STEPS == ("open", "answers", "fill", "check", "submit")
+    assert ext_contract.STUCK_AFTER_S == 90
+    assert set(ext_contract.WAITING_STATES) == set(autopilot.WAITING_STATES)
+    assert autopilot.MAX_PROGRESS_STEP >= max(map(len, ext_contract.PROGRESS_STEPS))
+    got = json.loads(json.dumps(ext_contract.as_json()))
+    assert got["progress_steps"] == list(ext_contract.PROGRESS_STEPS) and got["stuck_after_s"] == 90
 
 
 def test_the_contract_prints_as_json():
