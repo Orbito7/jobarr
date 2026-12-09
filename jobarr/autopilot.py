@@ -642,7 +642,8 @@ def queue_view(cfg, conn: sqlite3.Connection, source: str, skip: frozenset = fro
                             "organization": stored["company_name"], "label": qs["label"],
                             "run_id": qs["run_id"]})
         elif qs["state"] == "queued" and nxt is None and jid not in skip:
-            nxt = {**item, "url": _apply_url(reg, source, stored), "attempts": row["attempts"]}
+            nxt = {**item, "url": _apply_url(reg, source, stored), "attempts": row["attempts"],
+                   "run_id": qs["run_id"]}  # the ready run the claim names
     if not plugins.enabled(cfg, source, reg.get(source)):
         nxt = None  # a plug-in that is off applies to nothing more; the other lists stay
     limit = limit_state(conn)

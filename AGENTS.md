@@ -46,6 +46,10 @@ docstring).
   - `plugins/__init__.py`, `plugin_api.py`: load plug-ins (extra job sources) and the
     only Jobarr names they may use.
 - `examples/adapter-demo/`: a complete small adapter. The core tests load it.
+  `examples/extension-demo/` is a browser extension skeleton for it, and
+  `examples/companion-demo/` a companion (`extends`) add-on.
+- `jobarr/ext_contract.py`: the extension API contract (version, features, reply shapes);
+  `tests/test_ext_contract.py` drives it through the demo.
 - `docs/plugins.md`: the plug-in guide (job boards, extension sites, the reference).
 - `frontend/`: React, Vite, TypeScript, Tailwind. No test runner; the check is
   `npm run build`.

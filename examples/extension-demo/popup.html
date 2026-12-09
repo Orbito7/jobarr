@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; width: 20rem; padding: .75rem; }
+    label { display: block; margin-top: .5rem; }
+    input[type=text], input[type=password] { width: 100%; box-sizing: border-box; }
+    #status { margin-top: .75rem; }
+  </style>
+</head>
+<body>
+  <label>Jobarr address <input id="baseUrl" type="text"></label>
+  <label>Extension key <input id="key" type="password" autocomplete="off"></label>
+  <button id="save" type="button">Save and test</button>
+  <label><input id="autopilot" type="checkbox"> Autopilot on</label>
+  <p id="status"></p>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

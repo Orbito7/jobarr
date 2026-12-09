@@ -6,7 +6,7 @@ Routes that concern a job carry the source (the adapter's key) in the path:
 resends a report after a 503 but drops one that got a 404. `/api/ext/runs/<id>/...` answer
 only for a run whose source is an extension source.
 
-Authenticated by `JOBHUB_EXTENSION_KEY` as a bearer token, not the login cookie, so the
+Authenticated by `JOBARR_EXTENSION_KEY` (or the older `JOBHUB_EXTENSION_KEY`) as a bearer token, not the login cookie, so the
 extension's background script needs no session; the check covers the adapter's routes too.
 Each request opens its own jobhub.db connection and closes it before returning. Replies that
 name a job carry `job_id` and, beside it with the same value, `posting_id` (the older name the
@@ -25,7 +25,7 @@ from datetime import date, datetime, timezone
 
 from flask import Blueprint, jsonify, request, send_file
 
-from . import autopilot, env, followups, freetext, plugin_api, plugins, profile, run_queue, runs, settings
+from . import autopilot, env, ext_contract, followups, freetext, plugin_api, plugins, profile, run_queue, runs, settings
 from .api_autopilot import requeue_response
 from .config import Config
 from .jobstate import job_state, run_pdfs
@@ -34,7 +34,7 @@ from .logutil import log_action
 from .names import file_stem
 
 MAX_BODY = 3 * 1024 * 1024
-API_VERSION = 1
+API_VERSION = ext_contract.API  # the extension API contract (ext_contract.py)
 
 log = logging.getLogger("jobarr.api_extension")
 
@@ -214,7 +214,7 @@ def create_extension_api(cfg: Config, reg=None) -> Blueprint:
                   "daily_limit": settings.get_daily_limit(conn)}
         finally:
             conn.close()
-        return jsonify({"ok": True, "api": API_VERSION,
+        return jsonify({"ok": True, "api": API_VERSION, "features": list(ext_contract.FEATURES),
                         "sources": [x.key for x in reg.extension_sources()],
                         "autopilot_settings": ap})
 
